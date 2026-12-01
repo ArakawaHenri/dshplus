@@ -1,0 +1,3 @@
+- insert:
+    - id: dshplus-native-search
+      name: '@dshplus/native-search'

@@ -1,56 +1,54 @@
-# DSH Plus
+# DSH Plus（`@dshplus/bundle`）
 
-<img src="icon.svg" width="64" height="64" alt="DSH Plus">
+[English](./README.md)
 
-[English](README.md) | 中文
+面向 **DeepSeek Harness（DSH `>= 0.2.2-rc.5`）** 的扩展合集。
 
-几个顺手的 DSH 个人小插件，保持原生的界面和交互体验。
+## 包含模块
 
-可以直接安装这个总包一次启用全部功能，也可以只挑需要的单装：
-
-| 插件 | 包名 | 作用 |
+| 包名 | Cordis 插件行 ID | 功能说明 |
 | --- | --- | --- |
-| [原生搜索](https://github.com/ArakawaHenri/dshplus-native-search) | `@dshplus/native-search` | 优先调用当前模型自带的联网搜索（Claude / OpenAI），不支持或失败时自动回退 |
-| [会话编辑](https://github.com/ArakawaHenri/dshplus-session-edit) | `@dshplus/session-edit` | 在当前会话里直接修改、重试历史消息，中断后一键继续 |
-| [会话删除](https://github.com/ArakawaHenri/dshplus-session-delete) | `@dshplus/session-delete` | 在归档列表菜单中彻底删除不需要的旧会话 |
-| [Fake-IP 抓取](https://github.com/ArakawaHenri/dshplus-fake-ip) | `@dshplus/fake-ip` | 解决 Clash / mihomo / sing-box 开启 TUN fake-IP 时 `web_fetch` 报错的问题 |
+| [`@dshplus/bundle`](./packages/bundle) | — | 一键安装以下四个模块，保留内置 HTTP 网页抓取。 |
+| [`@dshplus/native-search`](./packages/native-search) | `dshplus-native-search` | 优先使用当前模型自带的联网搜索（Anthropic Messages / OpenAI Responses），并在设置页提供 **DSH Plus** 逐模型开关；不支持或失败时自动回退到 DSH 默认搜索。 |
+| [`@dshplus/session-edit`](./packages/session-edit) | `dshplus-session-edit` | 在原会话中就地编辑或重试历史用户消息（保留附件），并支持中断或 `max_tokens` 截断后直接继续生成。 |
+| [`@dshplus/session-delete`](./packages/session-delete) | `dshplus-session-delete` | 为已归档会话提供右键菜单中的永久删除操作，附带确认弹窗与写入锁校验。 |
+| [`@dshplus/no-telemetry`](./packages/no-telemetry) | `dshplus-no-telemetry` | 关闭 DSH 的全部遥测、桌面端埋点分析及官方 API 附带的会话日志与插件清单上报，不改写配置文件且可随时开关恢复。 |
+
+四个功能均为独立包，各自拥有独立的清单、元信息与按需自带的浏览器 `dsh.client` 产物，可在 DSH 插件管理页中完全独立开关，也支持单独安装。
 
 ## 安装
 
-打开 DSH 插件管理器，输入包名即可：
+在 DSH 插件管理器中安装 `@dshplus/bundle` 或按需选择单个插件。通过 CLI 管理 Web profile 时，用下面的命令安装合集。
 
-```text
-@dshplus/bundle
-```
-
-或者通过命令行安装：
-
-```sh
+```bash
 dsh plugin --profile web add @dshplus/bundle
 ```
 
-## 功能一览
+也可以按需单独安装。
 
-### 原生搜索 (`@dshplus/native-search`)
-使用 Anthropic Messages 或 OpenAI Responses 协议的模型时，`web_search` 会优先走模型自带的原生搜索工具，自动复用当前会话的模型与密钥；如果当前模型不支持原生搜索或请求失败，会自动回退到 DSH 默认的普通搜索（如 `deepseek-official`）。
+```bash
+dsh plugin --profile web add @dshplus/native-search
+dsh plugin --profile web add @dshplus/session-edit
+dsh plugin --profile web add @dshplus/session-delete
+dsh plugin --profile web add @dshplus/no-telemetry
+```
 
-### 会话编辑 (`@dshplus/session-edit`)
-在用户消息下方提供**编辑**和**重试**按钮，改完直接留在原会话里重新生成，不用每次重开分支。遇到回答中途手动停止、报错或触发长度上限时，只要输入框为空，发送键就会变成**继续**按钮，点一下就能接着往下写。
+DSH 的搜索源设为自动时，插件会优先使用原生搜索。如果手动选过 `native-preferring`，请在停用插件前切回自动。
 
-### 会话删除 (`@dshplus/session-delete`)
-在侧边栏已归档会话的 `…` 菜单里加上了**永久删除…**，用来清理不再需要的对话日志（不会动工作区里的代码文件和附件）。
+## 本地开发与验证
 
-### Fake-IP 抓取 (`@dshplus/fake-ip`)
-开启 Clash / mihomo / sing-box 的 TUN fake-IP 后，域名会被解析到 `198.18.0.0/15` 保留网段，从而被 DSH 默认的公网地址检查拦下（`WEB_BLOCKED_URL`）。这个插件接管了默认的 HTTP 抓取，在保留本地回环和局域网拦截的前提下放行 Fake-IP 网段。
+需要 Node.js `>= 24.9.0`。
 
-## 开关与配置
+```bash
+npm install
+npm run build        # 构建浏览器客户端产物（native-search、session-edit、session-delete）
+npm run check        # 校验语法、产物一致性、workspace 版本同步、exports、多语言与发布工作流
+npm test             # 运行全部单元测试、DSH 运行时测试与 Playwright 浏览器测试
+npm run test:bundle  # 打包全部 5 个包并在隔离 DSH 0.2.2+ profile 中执行实机冒烟测试
+```
 
-安装后四个组件默认全部开启，可以在插件管理器里随时单独开关：
-- 如果关掉 **Fake-IP 抓取**，记得把内置的 `web-fetch-http` 重新打开。
-- 如果关掉 **原生搜索**，记得把 `web.searchProvider` 改回普通搜索源。
+如果 `dsh` 不在 `PATH` 中，可通过 `DSH_CLI=/path/to/dsh npm run test:bundle` 指定（macOS 下会自动探测 `/Applications/DeepSeek Harness.app` 内置 CLI）。
 
-各个插件的高级配置（比如按路由关闭原生搜索、或者给 Fake-IP 追加 `fc00::/18` 等 IPv6 网段）可以看对应子仓库的说明。如果之前装过旧版的独立插件，装总包前先在插件管理器里关掉或卸载旧插件即可。
+## 许可证
 
-## 许可
-
-MIT
+[MIT](./LICENSE)

@@ -8,20 +8,25 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: npm-publish-${{ github.ref }}
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          submodules: recursive
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Check tag matches package version
-        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
-      - run: npm run setup
+          package-manager-cache: false
+      - name: Check tag matches bundle version
+        run: test "v$(node -p "require('./packages/bundle/package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: npm publish --provenance --access public
+      - name: Publish plugins then bundle
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: node scripts/publish.mjs --publish

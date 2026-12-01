@@ -1,0 +1,3 @@
+- insert:
+    - id: dshplus-no-telemetry
+      name: '@dshplus/no-telemetry'

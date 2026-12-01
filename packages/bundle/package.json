@@ -1,0 +1,52 @@
+{
+  "name": "@dshplus/bundle",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "DSH Plus: native web search, in-place session editing, permanent deletion for archived sessions, and telemetry opt-out",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ArakawaHenri/dshplus.git",
+    "directory": "packages/bundle"
+  },
+  "bugs": {
+    "url": "https://github.com/ArakawaHenri/dshplus/issues"
+  },
+  "homepage": "https://github.com/ArakawaHenri/dshplus#readme",
+  "icon": "./icon.svg",
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@dshplus/native-search": "^0.1.0",
+    "@dshplus/session-edit": "^0.1.0",
+    "@dshplus/session-delete": "^0.1.0",
+    "@dshplus/no-telemetry": "^0.1.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-web": ">=0.2.2-rc.5"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Plus · 关闭遥测",
+    "description": "关闭 DeepSeek Harness 的全部遥测、埋点分析及官方 API 附带日志与插件清单上报。"
+  }
+}

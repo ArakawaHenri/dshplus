@@ -1,0 +1,26 @@
+{
+  "meta": {
+    "title": "DSH Plus · 原生搜索",
+    "description": "优先使用当前模型的原生网页搜索，失败时回退到普通搜索。"
+  },
+  "nav": "DSH Plus",
+  "title": "DSH Plus",
+  "sectionTitle": "模型原生搜索",
+  "sectionDescription": "按模型控制是否优先尝试服务端原生联网搜索（Anthropic Messages / OpenAI Responses）；关闭或调用失败时自动回退到 DSH 默认搜索。",
+  "searchPlaceholder": "筛选模型名称或 ID…",
+  "protocol.messages": "Messages",
+  "protocol.responses": "Responses",
+  "routeDisabled": "路由已关闭",
+  "enableRoute": "启用路由",
+  "routeDisabledHint": "该路由在配置中设置了 route 级 nativeSearch: false，启用路由后逐个模型开关才会生效。",
+  "loading": "正在加载模型列表…",
+  "empty": "当前没有支持服务端原生搜索的已配置路由（需要 Anthropic Messages 或 OpenAI Responses 协议）。",
+  "noMatches": "没有匹配的模型。",
+  "unsupportedNote": "其余路由（{providers}）暂不支持服务端原生搜索，将自动使用 DSH 默认搜索。",
+  "listSeparator": "、",
+  "toggleLabel": "{model} 原生搜索",
+  "readOnly": "当前配置文件为只读状态，无法保存更改。",
+  "loadError": "无法加载模型列表，请稍后重试。",
+  "saveError": "保存设置失败，请重试。",
+  "retry": "重试"
+}

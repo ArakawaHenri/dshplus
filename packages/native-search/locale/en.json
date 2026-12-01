@@ -1,0 +1,26 @@
+{
+  "meta": {
+    "title": "DSH Plus · Native Search",
+    "description": "Use the current model's native web search, with standard search as fallback."
+  },
+  "nav": "DSH Plus",
+  "title": "DSH Plus",
+  "sectionTitle": "Model Native Search",
+  "sectionDescription": "Choose whether each supported model tries server-side native web search (Anthropic Messages / OpenAI Responses) first. Disabled or failed models automatically fall back to DSH default search.",
+  "searchPlaceholder": "Filter models by name or ID…",
+  "protocol.messages": "Messages",
+  "protocol.responses": "Responses",
+  "routeDisabled": "Route disabled",
+  "enableRoute": "Enable route",
+  "routeDisabledHint": "This route sets route-level nativeSearch: false in config. Enable the route for per-model switches to take effect.",
+  "loading": "Loading models…",
+  "empty": "No configured model routes support server-side native search (requires Anthropic Messages or OpenAI Responses).",
+  "noMatches": "No matching models.",
+  "unsupportedNote": "Other routes ({providers}) do not support server-side native search and automatically use DSH default search.",
+  "listSeparator": ", ",
+  "toggleLabel": "Native search for {model}",
+  "readOnly": "Settings are currently read-only and cannot be saved.",
+  "loadError": "Could not load the model list. Please try again.",
+  "saveError": "Failed to save setting. Please try again.",
+  "retry": "Retry"
+}

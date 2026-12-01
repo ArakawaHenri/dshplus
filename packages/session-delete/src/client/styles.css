@@ -1,0 +1,23 @@
+.dsh-sd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.dsh-sd-session {
+  margin: 0;
+  font-weight: 500;
+}
+.dsh-sd-id {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-sd-error {
+  margin: 4px 0 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+}
+.dsh-sd-danger {
+  color: var(--dsw-alias-state-error-primary);
+}

@@ -1,0 +1,48 @@
+{
+  "name": "@dshplus/no-telemetry",
+  "version": "0.1.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "Disable all DeepSeek Harness telemetry, analytics, and diagnostic uploads",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ArakawaHenri/dshplus.git",
+    "directory": "packages/no-telemetry"
+  },
+  "bugs": {
+    "url": "https://github.com/ArakawaHenri/dshplus/issues"
+  },
+  "homepage": "https://github.com/ArakawaHenri/dshplus#readme",
+  "icon": "./icon.svg",
+  "main": "./src/index.js",
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/**/*.js",
+    "icon.svg",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "^1.1.0"
+  }
+}

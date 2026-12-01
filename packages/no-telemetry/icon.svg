@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <path d="M18 6.5 27.5 10.2v7.3c0 6.1-4.1 10.6-9.5 12.2-5.4-1.6-9.5-6.1-9.5-12.2v-7.3L18 6.5Z" stroke="url(#shield-ring)" stroke-width="2.6" stroke-linejoin="round"/>
+  <path d="M14.2 13.1 21.8 20.7" stroke="url(#shield-slash)" stroke-width="2.6" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="shield-ring" x1="8.5" y1="6.5" x2="27.5" y2="29.7" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#45E7A4"/>
+      <stop offset=".5" stop-color="#69B9FF"/>
+      <stop offset="1" stop-color="#324DE2"/>
+    </linearGradient>
+    <linearGradient id="shield-slash" x1="14.2" y1="13.1" x2="21.8" y2="20.7" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#45E7A4"/>
+      <stop offset="1" stop-color="#324DE2"/>
+    </linearGradient>
+  </defs>
+</svg>

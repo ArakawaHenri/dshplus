@@ -1,0 +1,13 @@
+- insert:
+    - id: dshplus-native-search
+      name: '@dshplus/native-search'
+    - id: dshplus-session-edit
+      name: '@dshplus/session-edit'
+    - id: dshplus-session-delete
+      name: '@dshplus/session-delete'
+    - id: dshplus-no-telemetry
+      name: '@dshplus/no-telemetry'
+
+- id: web
+  config:
+    fetchProvider: http
