@@ -57,9 +57,11 @@ try {
     // Redirect @dshplus/* transitive dependencies to the locally packed tarballs via
     // pnpm-workspace.yaml (pnpm v10+) so `dsh plugin add` tests the exact published layout offline.
     const workspaceYamlPath = join(env.DSH_HOME, 'profiles/smoke/pnpm-workspace.yaml');
+    const existingWorkspaceYaml = existsSync(workspaceYamlPath) ? (await readFile(workspaceYamlPath, 'utf8')).trimEnd() : '';
     await writeFile(
       workspaceYamlPath,
       [
+        ...(existingWorkspaceYaml ? [existingWorkspaceYaml, ''] : []),
         'overrides:',
         `  "@dshplus/native-search": ${JSON.stringify(tarballs.get('@dshplus/native-search'))}`,
         `  "@dshplus/session-edit": ${JSON.stringify(tarballs.get('@dshplus/session-edit'))}`,
