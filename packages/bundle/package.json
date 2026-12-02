@@ -1,10 +1,17 @@
 {
   "name": "@dshplus/bundle",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publishConfig": {
     "access": "public"
   },
   "description": "DSH Plus: native web search, in-place session editing, permanent deletion for archived sessions, and telemetry opt-out",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-bundle",
+    "dsh-plugin",
+    "dshplus"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -41,10 +48,10 @@
     }
   },
   "dependencies": {
-    "@dshplus/native-search": "^0.1.0",
-    "@dshplus/session-edit": "^0.1.0",
-    "@dshplus/session-delete": "^0.1.0",
-    "@dshplus/no-telemetry": "^0.1.0"
+    "@dshplus/native-search": "^0.1.1",
+    "@dshplus/session-edit": "^0.1.1",
+    "@dshplus/session-delete": "^0.1.1",
+    "@dshplus/no-telemetry": "^0.1.1"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-web": ">=0.2.2-rc.5"

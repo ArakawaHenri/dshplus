@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "DSH Plus · Session Delete",
-    "description": "Permanently delete archived sessions and clean up their records."
+    "description": "Permanently delete archived sessions and clean up their records.",
+    "detail": "README.md"
   },
   "delete": "Delete permanently…",
   "heading": "Delete archived session?",

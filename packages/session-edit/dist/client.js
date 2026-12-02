@@ -508,7 +508,8 @@
   var en_default = {
     meta: {
       title: "DSH Plus \xB7 Session Edit",
-      description: "Edit and retry historical messages in place, and continue interrupted sessions."
+      description: "Edit and retry historical messages in place, and continue interrupted sessions.",
+      detail: "README.md"
     },
     editTitle: "Edit",
     retryTitle: "Retry",
@@ -556,7 +557,8 @@
   var zh_default = {
     meta: {
       title: "DSH Plus \xB7 \u4F1A\u8BDD\u7F16\u8F91",
-      description: "\u5728\u539F\u4F1A\u8BDD\u4E2D\u7F16\u8F91\u3001\u91CD\u8BD5\u5386\u53F2\u6D88\u606F\uFF0C\u5E76\u7EE7\u7EED\u4E2D\u65AD\u7684\u4F1A\u8BDD\u3002"
+      description: "\u5728\u539F\u4F1A\u8BDD\u4E2D\u7F16\u8F91\u3001\u91CD\u8BD5\u5386\u53F2\u6D88\u606F\uFF0C\u5E76\u7EE7\u7EED\u4E2D\u65AD\u7684\u4F1A\u8BDD\u3002",
+      detail: "README.zh.md"
     },
     editTitle: "\u7F16\u8F91",
     retryTitle: "\u91CD\u8BD5",

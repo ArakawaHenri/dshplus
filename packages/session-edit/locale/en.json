@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "DSH Plus · Session Edit",
-    "description": "Edit and retry historical messages in place, and continue interrupted sessions."
+    "description": "Edit and retry historical messages in place, and continue interrupted sessions.",
+    "detail": "README.md"
   },
   "editTitle": "Edit",
   "retryTitle": "Retry",

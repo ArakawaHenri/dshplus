@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "DSH Plus · Native Search",
-    "description": "Use the current model's native web search, with standard search as fallback."
+    "description": "Use the current model's native web search, with standard search as fallback.",
+    "detail": "README.md"
   },
   "nav": "DSH Plus",
   "title": "DSH Plus",

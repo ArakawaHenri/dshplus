@@ -1,10 +1,18 @@
 {
   "name": "@dshplus/no-telemetry",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publishConfig": {
     "access": "public"
   },
   "description": "Pause built-in DeepSeek Harness telemetry, analytics, and diagnostic uploads at runtime",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dshplus",
+    "privacy",
+    "telemetry"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -36,6 +44,8 @@
     "locale/*.json",
     "cordis.patch.yml",
     "cold-start.patch.yml",
+    "README.md",
+    "README.zh.md",
     "LICENSE"
   ],
   "dsh": {

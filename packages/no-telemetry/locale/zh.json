@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "DSH Plus · 关闭遥测",
-    "description": "在运行中停用 DSH 内置遥测、埋点分析及官方 API 的会话日志和插件清单上报。"
+    "description": "在运行中停用 DSH 内置遥测、埋点分析及官方 API 的会话日志和插件清单上报。",
+    "detail": "README.zh.md"
   }
 }

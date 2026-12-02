@@ -91,6 +91,10 @@ for (const { directory, manifest } of WORKSPACE_PACKAGES) {
         existsSync(resolve(pkgDir, locale.meta.detail)),
         `${manifest.name}: locale/${lang}.json meta.detail missing: ${locale.meta.detail}`,
       );
+      assert.ok(
+        manifest.files?.includes(locale.meta.detail),
+        `${manifest.name}: package.json files must include ${locale.meta.detail}`,
+      );
     }
   }
 }
@@ -107,6 +111,14 @@ const publishWorkflow = await readFile(resolve(root, '.github/workflows/publish.
 assert.ok(
   publishWorkflow.includes('node scripts/publish.mjs --publish'),
   'The release workflow must use the workspace publish script',
+);
+assert.ok(
+  publishWorkflow.includes('id-token: write'),
+  'The release workflow must grant id-token: write for npm Trusted Publishing',
+);
+assert.ok(
+  !publishWorkflow.includes('NODE_AUTH_TOKEN'),
+  'The release workflow must use OIDC Trusted Publishing instead of NODE_AUTH_TOKEN',
 );
 
 console.log(`Checked ${files.length} JavaScript files, ${CLIENT_PACKAGES.length} client bundles, ${WORKSPACE_PACKAGES.length} workspace manifests, exports, and locales.`);

@@ -19,7 +19,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - name: Check tag matches bundle version
         run: test "v$(node -p "require('./packages/bundle/package.json').version")" = "$GITHUB_REF_NAME"
@@ -32,6 +31,4 @@ jobs:
           dsh_version=$(node -p 'require("./package.json").devDependencies["@deepseek-ai/dsh-session"]')
           npm exec --yes --package="@deepseek-ai/dsh@$dsh_version" --package="pnpm@10" -- sh -c 'DSH_CLI="$(command -v dsh)" npm run test:bundle'
       - name: Publish plugins then bundle
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
         run: node scripts/publish.mjs --publish

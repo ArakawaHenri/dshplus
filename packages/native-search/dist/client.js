@@ -23,7 +23,8 @@
   var en_default = {
     meta: {
       title: "DSH Plus \xB7 Native Search",
-      description: "Use the current model's native web search, with standard search as fallback."
+      description: "Use the current model's native web search, with standard search as fallback.",
+      detail: "README.md"
     },
     nav: "DSH Plus",
     title: "DSH Plus",
@@ -51,7 +52,8 @@
   var zh_default = {
     meta: {
       title: "DSH Plus \xB7 \u539F\u751F\u641C\u7D22",
-      description: "\u4F18\u5148\u4F7F\u7528\u5F53\u524D\u6A21\u578B\u7684\u539F\u751F\u7F51\u9875\u641C\u7D22\uFF0C\u5931\u8D25\u65F6\u56DE\u9000\u5230\u666E\u901A\u641C\u7D22\u3002"
+      description: "\u4F18\u5148\u4F7F\u7528\u5F53\u524D\u6A21\u578B\u7684\u539F\u751F\u7F51\u9875\u641C\u7D22\uFF0C\u5931\u8D25\u65F6\u56DE\u9000\u5230\u666E\u901A\u641C\u7D22\u3002",
+      detail: "README.zh.md"
     },
     nav: "DSH Plus",
     title: "DSH Plus",

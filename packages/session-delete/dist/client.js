@@ -36,7 +36,8 @@
   var en_default = {
     meta: {
       title: "DSH Plus \xB7 Session Delete",
-      description: "Permanently delete archived sessions and clean up their records."
+      description: "Permanently delete archived sessions and clean up their records.",
+      detail: "README.md"
     },
     delete: "Delete permanently\u2026",
     heading: "Delete archived session?",
@@ -61,7 +62,8 @@
   var zh_default = {
     meta: {
       title: "DSH Plus \xB7 \u6C38\u4E45\u5220\u9664",
-      description: "\u6C38\u4E45\u5220\u9664\u5DF2\u5F52\u6863\u4F1A\u8BDD\u7684\u65E5\u5FD7\uFF0C\u5E76\u6E05\u7406\u5173\u8054\u8BB0\u5F55\u3002"
+      description: "\u6C38\u4E45\u5220\u9664\u5DF2\u5F52\u6863\u4F1A\u8BDD\u7684\u65E5\u5FD7\uFF0C\u5E76\u6E05\u7406\u5173\u8054\u8BB0\u5F55\u3002",
+      detail: "README.zh.md"
     },
     delete: "\u6C38\u4E45\u5220\u9664\u2026",
     heading: "\u5220\u9664\u5F52\u6863\u4F1A\u8BDD\uFF1F",

@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "DSH Plus · Disable Telemetry",
-    "description": "Pauses built-in telemetry, product analytics, and DeepSeek API session-log and plugin-inventory uploads at runtime."
+    "description": "Pauses built-in telemetry, product analytics, and DeepSeek API session-log and plugin-inventory uploads at runtime.",
+    "detail": "README.md"
   }
 }

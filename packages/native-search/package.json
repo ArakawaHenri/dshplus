@@ -1,10 +1,17 @@
 {
   "name": "@dshplus/native-search",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publishConfig": {
     "access": "public"
   },
   "description": "Model-native web search provider (Anthropic Messages / OpenAI Responses) with fallback to DSH standard search",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dshplus",
+    "web-search"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -37,6 +44,8 @@
     "icon.svg",
     "locale/*.json",
     "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
     "LICENSE"
   ],
   "dsh": {

@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "DSH Plus · 会话编辑",
-    "description": "在原会话中编辑、重试历史消息，并继续中断的会话。"
+    "description": "在原会话中编辑、重试历史消息，并继续中断的会话。",
+    "detail": "README.zh.md"
   },
   "editTitle": "编辑",
   "retryTitle": "重试",

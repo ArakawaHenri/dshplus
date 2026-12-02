@@ -1,7 +1,8 @@
 {
   "meta": {
     "title": "DSH Plus · 永久删除",
-    "description": "永久删除已归档会话的日志，并清理关联记录。"
+    "description": "永久删除已归档会话的日志，并清理关联记录。",
+    "detail": "README.zh.md"
   },
   "delete": "永久删除…",
   "heading": "删除归档会话？",

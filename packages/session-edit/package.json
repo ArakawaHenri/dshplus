@@ -1,10 +1,17 @@
 {
   "name": "@dshplus/session-edit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publishConfig": {
     "access": "public"
   },
   "description": "Edit, retry, and continue stopped or truncated conversations in place for DeepSeek Harness",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dshplus",
+    "session-edit"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -37,6 +44,8 @@
     "icon.svg",
     "locale/*.json",
     "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
     "LICENSE"
   ],
   "dsh": {
