@@ -45,8 +45,8 @@ async function verify(ctx) {
     for (const id of telemetryIds) {
       const entry = current.find(item => item.options.id === id);
       if (!entry) continue;
-      assert.equal(entry.disabled, true, `${id} must be disabled by dshplus-no-telemetry`);
-      assert.notEqual(entry.fiber?.state, 2, `${id} must not be active`);
+      assert.equal(entry.options.disabled, true, `${id} must be disabled by the cold-start patch`);
+      assert.equal(entry.fiber, undefined, `${id} must never start with the cold-start patch`);
     }
     for (const service of ['otel', 'sessionTelemetry', 'productTelemetry', 'productAnalytics', 'sessionLogDeepSeek']) {
       assert.equal(ctx.get(service), undefined, `service ${service} must not be mounted`);

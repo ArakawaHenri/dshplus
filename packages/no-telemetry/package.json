@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Disable all DeepSeek Harness telemetry, analytics, and diagnostic uploads",
+  "description": "Pause built-in DeepSeek Harness telemetry, analytics, and diagnostic uploads at runtime",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -27,6 +27,7 @@
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./cold-start.patch.yml": "./cold-start.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
@@ -34,6 +35,7 @@
     "icon.svg",
     "locale/*.json",
     "cordis.patch.yml",
+    "cold-start.patch.yml",
     "LICENSE"
   ],
   "dsh": {

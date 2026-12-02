@@ -64,10 +64,7 @@
 .dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }
 .dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }
 
-[data-session-edit-suppressed] { display: none !important; }
-.dsh-se-primary-seat { display: inline-flex; flex: none; }
-/* Used only if a host replaces the InputBar and no native primary can be found. */
-.dsh-se-primary {
+.dsh-se-continue {
   display: grid;
   place-items: center;
   width: 34px;
@@ -78,7 +75,7 @@
   color: var(--dsw-alias-label-primary-foreground);
   cursor: pointer;
 }
-.dsh-se-primary:disabled { opacity: .4; cursor: default; }
+.dsh-se-continue:disabled { opacity: .4; cursor: default; }
 
 @media (hover: none), (max-width: 720px) {
   .dsh-se-row > .dsh-se-row-actions { opacity: 1; }

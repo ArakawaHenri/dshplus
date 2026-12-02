@@ -10,6 +10,10 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import Sessions from '@deepseek-ai/dsh-session';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import Projections from '@deepseek-ai/dsh-session-projection';
+import Storage from '@deepseek-ai/dsh-storage';
+import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain';
+import ProjectionCache from '@deepseek-ai/dsh-session-projection-cache';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools';
 import { ToolExecutionPipeline, executeToolBatch } from '@deepseek-ai/dsh-tools/pipeline';
@@ -24,7 +28,7 @@ async function mount(ctx, plugin, config) {
   return fiber;
 }
 
-async function createRuntime(t, compression = 'none') {
+async function createRuntime(t, compression = 'none', withCache = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-delete-runtime-')));
   const ctx = new Context();
   const handles = [];
@@ -61,6 +65,12 @@ async function createRuntime(t, compression = 'none') {
   }
   new OfflineLlm();
   await mount(ctx, Jsonl, { root: join(root, 'sessions'), compression });
+  if (withCache) {
+    new Storage(ctx);
+    await mount(ctx, JsonStorage, { root: join(root, 'storage') });
+    await mount(ctx, StorageDomain, { backend: 'json' });
+    await mount(ctx, ProjectionCache, { writeEveryEvents: 50, writeIntervalMs: 1000 });
+  }
   await mount(ctx, AgentLoop, {});
 
   const registry = {
@@ -230,6 +240,48 @@ test('rechecks archival after an activity provider yields, before retiring the A
   });
   await assert.rejects(f.remove(agent.id), rejectsWith('not-archived'));
   assert.equal(f.ctx.agents.get(agent.id), agent);
+});
+
+test('permanent deletion queues cache removal behind the final detach checkpoint', async t => {
+  const f = await createRuntime(t, 'none', true);
+  const handle = await f.create('projection-cleanup');
+  const agent = handle.agent;
+  const id = agent.id;
+  await f.ctx.sessions.flush(agent.session);
+  const cache = f.ctx.get('sessionProjectionCache');
+  await cache.write(agent.session);
+  assert.ok(cache.table.get(id));
+  f.archive(id);
+
+  const checkpointQueued = Promise.withResolvers();
+  const releaseCheckpoint = Promise.withResolvers();
+  const detachCompleted = Promise.withResolvers();
+  // The domain queue must accept the checkpoint before it completes; delay
+  // its durable write so this test checks deletion ordering, not timer luck.
+  const storage = cache.table.host.unit;
+  const putRecord = storage.putRecord.bind(storage);
+  t.mock.method(storage, 'putRecord', async (tableName, key, value) => {
+    if (key === id) {
+      checkpointQueued.resolve();
+      await releaseCheckpoint.promise;
+    }
+    return putRecord(tableName, key, value);
+  });
+  f.registry.list = () => [{ detachSession: async () => { detachCompleted.resolve(); } }];
+  const removing = f.remove(id);
+  try {
+    await Promise.race([checkpointQueued.promise, removing]);
+    assert.ok(cache.table.get(id));
+    let detached = false;
+    void detachCompleted.promise.then(() => { detached = true; });
+    await Promise.resolve();
+    assert.equal(detached, false);
+  } finally {
+    releaseCheckpoint.resolve();
+    await removing;
+  }
+  assert.equal(cache.table.get(id), undefined);
+  assert.deepEqual(f.registry.archivedSessionIds, []);
 });
 
 test('still refuses a native write lock held by another backend', async t => {

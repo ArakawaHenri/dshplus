@@ -5,7 +5,6 @@ export const ERROR_CODES = Object.freeze({
   CREDENTIAL_MISSING: 'WEB_PROVIDER_CREDENTIAL_MISSING',
   ABORTED: 'WEB_ABORTED',
   PROVIDER_ERROR: 'WEB_PROVIDER_ERROR',
-  STANDARD_MISSING: 'WEB_PROVIDER_CONFIGURED_MISSING',
 });
 
 export class SearchProviderError extends Error {
@@ -182,6 +181,12 @@ export async function dispatchNativeSearch(options) {
   if (!parsed.searched) {
     throw new SearchProviderError(
       `native web search at ${JSON.stringify(endpoint)} did not run a web search`,
+      ERROR_CODES.PROVIDER_ERROR,
+    );
+  }
+  if (parsed.missingSources) {
+    throw new SearchProviderError(
+      `native web search at ${JSON.stringify(endpoint)} did not return the requested sources`,
       ERROR_CODES.PROVIDER_ERROR,
     );
   }

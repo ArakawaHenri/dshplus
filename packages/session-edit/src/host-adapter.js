@@ -1,6 +1,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { rewriteHistory } from './rewrite.js';
 import { fail } from './errors.js';
+import { isOrdinaryHistory } from './plan.js';
 
 export class HostAdapter {
   constructor(ctx) {
@@ -20,10 +21,7 @@ export class HostAdapter {
         !agent ||
         typeof this.ctx.agents.roots !== 'function' ||
         this.ctx.agents.roots().some(root => root.id === agent.id);
-      const ownDelegation = events.some(
-        event => event.type === 'subagent/descriptor' && event.seq >= observation.inheritedEventCount,
-      );
-      const ordinary = header.origin !== 'subagent' && liveRoot && !ownDelegation;
+      const ordinary = liveRoot && isOrdinaryHistory(header, events, observation.inheritedEventCount);
 
       return {
         header,
@@ -56,11 +54,39 @@ export class HostAdapter {
     return result.agent;
   }
 
-  rewrite(snapshot, plan, now) {
-    return rewriteHistory(this.ctx, snapshot, plan, now);
+  rewrite(snapshot, command, now) {
+    return rewriteHistory(this.ctx, snapshot, command, now, () => this.defaultModel());
+  }
+
+  assertUnarchived(sessionId) {
+    if (this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)) {
+      fail('archived', 'Restore this session to its workspace before continuing it.');
+    }
+  }
+
+  async regenerate(agent) {
+    const firstSeq = agent.session.seq;
+    const started = Promise.withResolvers();
+    const dispose = this.ctx.on('session/event', (session, event) => {
+      if (session === agent.session && event.seq >= firstSeq && event.type === 'step/start') {
+        started.resolve(true);
+      }
+    }, { global: true });
+    try {
+      this.continueFromHistory(agent, firstSeq - 1);
+      // The driver may wake but decline its first step if archival wins
+      // during admission. Do not wait for the entire model turn.
+      if (!await Promise.race([started.promise, agent.whenIdle().then(() => false)])) {
+        this.assertUnarchived(agent.id);
+        throw new Error('The agent did not start a regeneration step.');
+      }
+    } finally {
+      dispose();
+    }
   }
 
   continueFromHistory(agent, expectedSeq) {
+    this.assertUnarchived(agent.id);
     this.assertIdle(agent);
     if (expectedSeq !== undefined && agent.session.seq - 1 !== expectedSeq) {
       fail('session-changed', 'The session changed before continuation.');

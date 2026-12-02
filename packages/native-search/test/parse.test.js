@@ -111,6 +111,8 @@ test('buildResponsesRequest constructs Responses tool payload', () => {
   assert.deepEqual(body.tool_choice, { type: 'web_search' });
   assert.equal(body.max_output_tokens, 2048);
   assert.equal(body.input, 'Perform a web search for the query: q');
+  assert.equal(body.store, false);
+  assert.deepEqual(body.include, ['web_search_call.action.sources']);
 });
 
 test('parseResponsesResponse extracts deduplicated URLs from web_search_call actions', () => {
@@ -129,11 +131,18 @@ test('parseResponsesResponse extracts deduplicated URLs from web_search_call act
           ],
         },
       },
-      { type: 'message', content: [{ type: 'output_text', text: 'done', annotations: [] }] },
+      { type: 'message', content: [{ type: 'output_text', text: 'done', annotations: [
+        { type: 'url_citation', url: 'https://a.example/1', title: 'Source title' },
+        { type: 'url_citation', url: 'https://c.example/3' },
+      ] }] },
     ],
   };
   const { sources, toolErrors, searched } = parseResponsesResponse(payload);
-  assert.deepEqual(sources, [{ url: 'https://a.example/1' }, { url: 'https://b.example/2' }]);
+  assert.deepEqual(sources, [
+    { url: 'https://a.example/1', title: 'Source title' },
+    { url: 'https://b.example/2' },
+    { url: 'https://c.example/3' },
+  ]);
   assert.deepEqual(toolErrors, []);
   assert.equal(searched, true);
 });

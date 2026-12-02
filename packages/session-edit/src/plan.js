@@ -177,6 +177,12 @@ export function continuationPolicy(events, { projections } = {}) {
   return { available: true };
 }
 
+export function isOrdinaryHistory(header, events, inheritedEventCount) {
+  return header.origin !== 'subagent' && !events.some(
+    event => event.type === 'subagent/descriptor' && event.seq >= inheritedEventCount,
+  );
+}
+
 export function planOperation(request, snapshot, options = {}) {
   const { events, header } = snapshot;
   if (!snapshot.ordinary) {

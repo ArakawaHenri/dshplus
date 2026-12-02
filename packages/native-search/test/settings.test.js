@@ -7,7 +7,7 @@ import Schema from '@deepseek-ai/schemastery';
 import * as nativeSearchPlugin from '../src/index.js';
 import { listNativeSearchModels } from '../src/index.js';
 import { buildEnableRouteOps, buildModelToggleOps } from '../src/client/ops.js';
-import { PI_AI_PLUGIN } from '../src/routes.js';
+import { piAiFixture } from './pi-ai-fixture.js';
 import { buildClientSource } from '../../../scripts/build.mjs';
 
 const clientSource = await buildClientSource('native-search');
@@ -81,48 +81,31 @@ test('Loader Entry.update commits volatile native-search config live without rem
 });
 
 test('listNativeSearchModels classifies supported and unsupported routes with per-model states', async () => {
-  const ctx = {
-    get(name) {
-      if (name === 'llm') {
-        return {
-          listProviders: () => [
-            { id: 'magpie-anthropic', name: 'Magpie · Anthropic' },
-            { id: 'magpie-responses', name: 'Magpie · Responses' },
-            { id: 'magpie', name: 'Magpie' },
-          ],
-          listModels: async (id) => {
-            if (id === 'magpie-anthropic') {
-              return [
-                { id: 'claude-a', name: 'Claude A' },
-                { id: 'claude-b', name: 'Claude B' },
-              ];
-            }
-            if (id === 'magpie-responses') return [{ id: 'gpt-5', name: 'GPT-5' }];
-            return [{ id: 'chat-only', name: 'Chat Only' }];
-          },
-        };
-      }
-      if (name === 'loader') {
-        return {
-          entries: () => [
-            {
-              options: {
-                name: PI_AI_PLUGIN,
-                config: {
-                  providers: {
-                    'magpie-anthropic': { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:3425' },
-                    'magpie-responses': { api: 'openai-responses', baseURL: 'http://127.0.0.1:3425/v1' },
-                    magpie: { api: 'openai-completions', baseURL: 'http://127.0.0.1:3425/v1' },
-                  },
-                },
-              },
-            },
-          ],
-        };
-      }
-      return undefined;
+  const ctx = piAiFixture({
+    'magpie-anthropic': { api: 'anthropic-messages', baseURL: 'http://127.0.0.1:3425' },
+    'magpie-responses': { api: 'openai-responses', baseURL: 'http://127.0.0.1:3425/v1' },
+    magpie: { api: 'openai-completions', baseURL: 'http://127.0.0.1:3425/v1' },
+    openai: { apiKeyEnv: 'FIXTURE_KEY' },
+  }, {
+    modelFacts: {
+      openai: [
+        { id: 'gpt-native', name: 'Native', api: 'openai-responses' },
+        { id: 'gpt-chat', name: 'Chat', api: 'openai-completions' },
+      ],
     },
-  };
+  });
+  ctx.llm.listProviders = () => [
+    { id: 'magpie-anthropic', name: 'Magpie · Anthropic' },
+    { id: 'magpie-responses', name: 'Magpie · Responses' },
+    { id: 'magpie', name: 'Magpie' },
+    { id: 'openai', name: 'OpenAI' },
+  ];
+  ctx.llm.listModels = async (id) => ({
+    'magpie-anthropic': [{ id: 'claude-a', name: 'Claude A' }, { id: 'claude-b', name: 'Claude B' }],
+    'magpie-responses': [{ id: 'gpt-5', name: 'GPT-5' }],
+    magpie: [{ id: 'chat-only', name: 'Chat Only' }],
+    openai: [],
+  })[id];
 
   const result = await listNativeSearchModels(ctx, {
     autoResolve: true,
@@ -133,7 +116,7 @@ test('listNativeSearchModels classifies supported and unsupported routes with pe
     },
   });
 
-  assert.equal(result.providers.length, 3);
+  assert.equal(result.providers.length, 4);
   assert.deepEqual(result.providers[0], {
     id: 'magpie-anthropic',
     name: 'Magpie · Anthropic',
@@ -149,6 +132,10 @@ test('listNativeSearchModels classifies supported and unsupported routes with pe
   assert.equal(result.providers[1].supported, true);
   assert.equal(result.providers[2].api, null);
   assert.equal(result.providers[2].supported, false);
+  assert.deepEqual(result.providers[3].models, [
+    { id: 'gpt-native', name: 'Native', enabled: true },
+    { id: 'gpt-chat', name: 'Chat', enabled: true, supported: false },
+  ]);
 });
 
 test('buildModelToggleOps and buildEnableRouteOps emit clean set/unset operations', () => {

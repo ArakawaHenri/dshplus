@@ -6,7 +6,6 @@ window.__ModuleLoader__.load({
   id: '@dshplus/session-edit',
   factory(require) {
     const React = require('react');
-    const ReactDOM = require('react-dom');
     const ui = require('@deepseek-ai/dsh-client-ui-primitives');
     return {
       inject: ['remote'],
@@ -14,7 +13,7 @@ window.__ModuleLoader__.load({
         await ctx.remote.$mount(remoteContribution());
         ctx.inject(
           ['slots', 'locale', 'remote', 'remote.sessionEdit', 'sessions', 'uiWorkspace'],
-          uiCtx => mountSessionEdit(uiCtx, React, ReactDOM, ui),
+          uiCtx => mountSessionEdit(uiCtx, React, ui),
         );
       },
     };

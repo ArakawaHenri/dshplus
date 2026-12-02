@@ -1149,37 +1149,26 @@
           return next;
         });
       };
-      const toggleModel = async (providerId, modelId, nextEnabled) => {
-        const key = `${providerId}\0${modelId}`;
+      const save = async (key, operations) => {
         if (pending.has(key) || !writable) return;
         setSaveError(null);
         markPending(key, true);
         try {
-          const ok = await form.mutate(buildModelToggleOps(formSnapshot, providerId, modelId, nextEnabled));
-          if (!ok) setSaveError(t("saveError"));
+          if (!await form.mutate(operations)) setSaveError(t("saveError"));
         } catch {
           setSaveError(t("saveError"));
         } finally {
           markPending(key, false);
         }
       };
-      const enableRoute = async (providerId) => {
-        const key = `route\0${providerId}`;
-        if (pending.has(key) || !writable) return;
-        setSaveError(null);
-        markPending(key, true);
-        try {
-          const ok = await form.mutate(buildEnableRouteOps(formSnapshot, providerId));
-          if (!ok) setSaveError(t("saveError"));
-        } catch {
-          setSaveError(t("saveError"));
-        } finally {
-          markPending(key, false);
-        }
-      };
+      const toggleModel = (providerId, modelId, nextEnabled) => save(
+        `${providerId}\0${modelId}`,
+        buildModelToggleOps(formSnapshot, providerId, modelId, nextEnabled)
+      );
+      const enableRoute = (providerId) => save(`route\0${providerId}`, buildEnableRouteOps(formSnapshot, providerId));
       const supportedProviders = catalog.providers.filter((provider) => provider.supported && provider.models.length > 0).map((provider) => {
         const routeDisabled = liveRoutes !== void 0 ? liveRoutes?.[provider.id]?.nativeSearch === false : Boolean(provider.routeDisabled);
-        const models = provider.models.map((model) => ({
+        const models = provider.models.filter((model) => model.supported !== false).map((model) => ({
           ...model,
           enabled: liveRoutes !== void 0 ? nativeSearchEnabled(liveRoutes, provider.id, model.id) : Boolean(model.enabled)
         }));

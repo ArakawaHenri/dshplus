@@ -79,7 +79,6 @@ function bootFixture() {
     slots: new Map(),
     navigation: [],
     factories: [],
-    beforeChainCalls: [],
     rpcCalls: [],
     disposers: [],
     session: { running: false, openState: 'open', removed: false, subagent: null, pendingSubmissions: [] },
@@ -152,6 +151,13 @@ function bootFixture() {
       },
     });
     services.set('uiSession', {});
+    services.set('conversation', { blocks: { storeFor: () => ({
+      subscribe: listener => {
+        fixture.listeners.add(listener);
+        return () => fixture.listeners.delete(listener);
+      },
+      getSnapshot: () => fixture.composerBlock,
+    }) } });
     const nativeSession = {
       removed: false,
       projections: { clear() {} },
@@ -216,7 +222,6 @@ function bootFixture() {
 
     const plugin = fixture.entry.factory(name => {
       if (name === 'react') return React;
-      if (name === 'react-dom') return window.ReactDOM;
       if (name === '@deepseek-ai/dsh-client-ui-primitives') return window.NativeUI;
       throw new Error(`Unexpected module: ${name}`);
     });
@@ -239,7 +244,12 @@ function bootFixture() {
         () => selector(fixture.session),
       );
     const useRemoteAccess = () => true;
-    const useAccess = () => true;
+    const useAccess = () => !fixture.promptDenied;
+    const useProjection = (name, select) => {
+      const value = name === 'conversationContinuation' ? fixture.nativeContinuationSeq
+        : name === 'inbox' ? fixture.inbox : undefined;
+      return select ? select(value) : value;
+    };
     const useInput = selector => React.useSyncExternalStore(
       listener => { fixture.listeners.add(listener); return () => fixture.listeners.delete(listener); },
       () => selector(fixture.input),
@@ -249,7 +259,7 @@ function bootFixture() {
       fixture.input = { ...fixture.input, ...patch };
       for (const listener of fixture.listeners) listener();
     };
-    const common = { sessionId: 'source', useSession, useInput, useRemoteAccess, useAccess };
+    const common = { sessionId: 'source', useSession, useInput, useRemoteAccess, useAccess, useProjection };
     const empty = {};
     const keyboard = {
       editor: null,
@@ -289,10 +299,6 @@ function bootFixture() {
         ),
       );
     }
-    function renderSlotChain(name, ownerProps) {
-      fixture.beforeChainCalls.push({ name, ownerProps });
-      return h('div', { 'data-testid': 'user-before-badge' }, `before:${ownerProps.kind}`);
-    }
     function App() {
       return h(
         'main',
@@ -303,14 +309,13 @@ function bootFixture() {
           useSession,
           useRemoteAccess,
           renderFactorySlot: factory,
-          renderSlotChain,
           loadImage: async () => null,
         }),
         h(window.NativeInputBar, {
           ...common, variant: 'composer', occurrence: 'main', keyboard,
           inputActions: { pruneAttachments() {} },
           registerFileIntake: () => () => {},
-          disabled: fixture.locked,
+          blocked: fixture.composerBlock,
           stop: () => { fixture.stops++; fixture.setRunning(false); },
           retry: seq => { fixture.nativeRetries.push(seq); },
           resolveDraftAttachments: ids => ids.map(id => ({ id, kind: 'image' })),
@@ -319,10 +324,7 @@ function bootFixture() {
           useFileUploads: select => select(empty), useNotices: select => select(null),
           useLexicon: select => select(empty), useMenuLauncher: select => select(null),
           useStopShortcut: select => select([]),
-          useProjection: (name, select) => {
-            const value = name === 'conversationContinuation' ? fixture.nativeContinuationSeq : undefined;
-            return select ? select(value) : value;
-          },
+
           renderSlot: name => !fixture.extension ? null : name === 'conversation.input.right'
             ? h(Primary, common) : null,
         }),
@@ -343,7 +345,11 @@ function bootFixture() {
       fixture.nativeContinuationSeq = seq;
       fixture.root.render(h(App));
     };
-    fixture.setLocked = locked => { fixture.locked = locked; fixture.root.render(h(App)); };
+    fixture.setBlocked = blocked => {
+      fixture.composerBlock = blocked ? { reason: 'Model unavailable' } : undefined;
+      for (const listener of fixture.listeners) listener();
+      fixture.root.render(h(App));
+    };
     fixture.unload = async () => {
       fixture.extension = false;
       fixture.root.render(h(App));
@@ -467,9 +473,8 @@ async function fixture(t, options = {}) {
   return { page, state, facts, selected, origin };
 }
 
-test('browser: native inline editing submits once without opening a dialog and preserves conversation.chat.user.before', async t => {
+test('browser: native inline editing submits once and preserves reference and skill facts', async t => {
   const { page, state } = await fixture(t);
-  assert.equal(await page.getByTestId('user-before-badge').textContent(), 'before:user');
   const body = await page.evaluate(() => fixture.factories.at(-1));
   assert.equal(body.name, 'conversation.chat.user.content');
   assert.deepEqual(body.facts, { sessionLabels: ['Source A'], skillNames: ['sample'] });
@@ -529,14 +534,16 @@ test('browser: yields to DSH 0.2.2 native conversationContinuation button when e
   const { page, state } = await fixture(t);
   const resume = page.getByTestId('session-edit-resume');
   await resume.waitFor();
-  await page.evaluate(() => fixture.setNativeContinuation(80));
-  await page.waitForFunction(() => !document.querySelector('[data-session-edit-suppressed]'));
+  // Sequence zero is a valid native projection, null means unavailable.
+  await page.evaluate(() => fixture.setNativeContinuation(0));
+  const nativeContinue = page.getByRole('button', { name: 'Continue generating', exact: true });
+  await nativeContinue.waitFor();
   assert.equal(await resume.count(), 0);
-  const nativeContinue = page.locator('[data-composer-card] button').last();
-  assert.equal(await nativeContinue.isDisabled(), false);
   await nativeContinue.click();
-  assert.deepEqual(await page.evaluate(() => fixture.nativeRetries), [80]);
+  assert.deepEqual(await page.evaluate(() => fixture.nativeRetries), [0]);
   assert.equal(state.calls.filter(call => call.method === 'execute').length, 0);
+  await page.evaluate(() => fixture.setNativeContinuation(null));
+  await resume.waitFor();
 });
 
 test('browser: a forbidden response shows an alert banner', async t => {
@@ -593,18 +600,19 @@ test('browser: the native primary keeps text, attachment, stop and busy-queue be
   const { page, state } = await fixture(t);
   const resume = page.getByTestId('session-edit-resume');
   await resume.waitFor();
-  const original = await page.locator('[data-session-edit-suppressed]').elementHandle();
-  assert.equal(await resume.getAttribute('class'), await original.getAttribute('class'));
+  const original = await page.locator('[data-composer-card] button').last().elementHandle();
+  assert.equal(await original.isVisible(), true);
+  assert.equal(await original.isDisabled(), true);
   const draft = page.getByTestId('native-draft');
   await draft.fill('A normal message');
-  await page.waitForFunction(() => !document.querySelector('[data-session-edit-suppressed]'));
+  await resume.waitFor({ state: 'detached' });
   assert.equal(await resume.count(), 0);
   assert.equal(await original.isVisible(), true);
   assert.equal(await original.isDisabled(), false);
   await draft.fill('  ');
   await resume.waitFor();
   await page.evaluate(() => fixture.setInput({ draft: '', attachmentIds: ['image-1'] }));
-  await page.waitForFunction(() => !document.querySelector('[data-session-edit-suppressed]'));
+  await resume.waitFor({ state: 'detached' });
   await original.click();
   await page.waitForFunction(() => fixture.session.running);
   assert.deepEqual(await page.evaluate(() => fixture.sent[0].attachments), ['image-1']);
@@ -670,28 +678,32 @@ test('browser: blocked composers, claimed commands and pending queues keep their
   const { page } = await fixture(t);
   const resume = page.getByTestId('session-edit-resume');
   await resume.waitFor();
-  await page.evaluate(() => fixture.setLocked(true));
-  await page.waitForFunction(() => !document.querySelector('[data-session-edit-suppressed]'));
-  assert.equal(await resume.count(), 0);
-  await page.evaluate(() => fixture.setLocked(false));
+  await page.evaluate(() => fixture.setBlocked(true));
+  await resume.waitFor({ state: 'detached' });
+  await page.evaluate(() => fixture.setBlocked(false));
   await resume.waitFor();
   await page.evaluate(() => fixture.setInput({ phase: 'claimed', claim: { token: '/goal', name: 'goal' } }));
-  await page.waitForFunction(() => !document.querySelector('[data-session-edit-suppressed]'));
-  assert.equal(await resume.count(), 0);
+  await resume.waitFor({ state: 'detached' });
   await page.evaluate(() => fixture.setInput({ phase: 'plain', queue: [{}] }));
   assert.equal(await resume.count(), 0);
+  await page.evaluate(() => fixture.setInput({ queue: [] }));
+  await resume.waitFor();
+  await page.evaluate(() => {
+    fixture.inbox = { 'next-turn': [{ source: { kind: 'user' } }], 'next-step': [] };
+    fixture.setNativeContinuation(undefined);
+  });
+  await resume.waitFor({ state: 'detached' });
 });
 
-test('browser: unloading restores the original button and retains the native editor', async t => {
+test('browser: unloading leaves the original button and native editor mounted', async t => {
   const { page } = await fixture(t);
   await page.getByTestId('session-edit-resume').waitFor();
-  const original = await page.locator('[data-session-edit-suppressed]').elementHandle();
+  const original = await page.locator('[data-composer-card] button').last().elementHandle();
   const editor = await page.getByTestId('native-draft').elementHandle();
   await page.evaluate(() => fixture.unload());
   assert.equal(await original.isVisible(), true);
   assert.equal(await original.isDisabled(), true);
   assert.equal(await editor.evaluate(node => node.isConnected), true);
-  assert.equal(await page.locator('[data-session-edit-suppressed]').count(), 0);
   assert.equal(await page.getByTestId('session-edit-resume').count(), 0);
   await editor.fill('Still the native editor');
   await original.click();

@@ -14,7 +14,6 @@ test('session-edit client bundle registers under @dshplus/session-edit and clear
 
   const plugin = module.factory(name => {
     if (name === 'react') return { createElement: () => null, Fragment: Symbol('Fragment') };
-    if (name === 'react-dom') return { createPortal: () => null };
     if (name === '@deepseek-ai/dsh-client-ui-primitives') return {};
     throw new Error(`Unexpected module: ${name}`);
   });
@@ -59,6 +58,7 @@ test('session-edit client bundle registers under @dshplus/session-edit and clear
     locale: { register: () => () => {}, bind: () => key => key, subscribe: () => () => {}, getSnapshot: () => 'en' },
     sessions: { binding: () => undefined, manager, refresh: async () => { refreshed++; } },
     uiWorkspace: { openSession: () => {} },
+    conversation: { blocks: { storeFor: () => {} } },
   };
 
   const disposers = [];

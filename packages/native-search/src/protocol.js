@@ -74,6 +74,8 @@ export function buildResponsesRequest(profile, request, defaults, toolType) {
   return {
     model: profile.model,
     input: searchPrompt(request.query),
+    store: false,
+    include: ['web_search_call.action.sources'],
     tools: [{ type: toolType }],
     tool_choice: profile.toolChoice ?? { type: toolType },
     max_output_tokens: profile.maxTokens ?? defaults.maxTokens,
@@ -84,7 +86,9 @@ export function parseResponsesResponse(payload) {
   const sources = [];
   const toolErrors = [];
   const seen = new Set();
+  const citations = new Map();
   let searched = false;
+  let incompleteSearch = false;
   if (payload?.error) {
     const msg = typeof payload.error === 'string' ? payload.error : payload.error?.message ?? 'response error';
     toolErrors.push(msg);
@@ -94,6 +98,7 @@ export function parseResponsesResponse(payload) {
   const output = Array.isArray(payload?.output) ? payload.output : [];
   for (const item of output) {
     if (item?.type === 'web_search_call') {
+      if (item.action?.type && item.action.type !== 'search') continue;
       searched = true;
       if (typeof item.status === 'string' && item.status !== 'completed') {
         toolErrors.push(item.status);
@@ -103,17 +108,30 @@ export function parseResponsesResponse(payload) {
         for (const entry of list) {
           appendSource(sources, seen, entry?.url, entry?.title, entry?.snippet, entry?.published_at);
         }
+        if (list.length > 0 && sources.length === 0) incompleteSearch = true;
+      } else {
+        incompleteSearch = true;
       }
     } else if (item?.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content) {
         if (!Array.isArray(part?.annotations)) continue;
         for (const ann of part.annotations) {
           if (ann?.type !== 'url_citation') continue;
-          searched = true;
-          appendSource(sources, seen, ann.url, ann.title);
+          const url = typeof ann.url === 'string' ? ann.url.trim() : '';
+          if (url && !citations.has(url)) citations.set(url, ann.title);
         }
       }
     }
   }
-  return { sources, toolErrors, searched };
+  for (const source of sources) {
+    const title = citations.get(source.url);
+    if (!source.title && typeof title === 'string' && title.trim()) source.title = title.trim();
+  }
+  for (const [url, title] of citations) appendSource(sources, seen, url, title);
+  return {
+    sources,
+    toolErrors,
+    searched: searched || citations.size > 0,
+    ...(incompleteSearch && sources.length === 0 ? { missingSources: true } : {}),
+  };
 }

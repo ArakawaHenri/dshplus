@@ -1,20 +1,11 @@
 import { inspect } from 'node:util';
+import { WebRuntime } from '@deepseek-ai/dsh-web';
 
-import {
-  dispatchNativeSearch,
-  ERROR_CODES,
-  resolveApiKey,
-  SearchProviderError,
-  abortedError,
-  isAbortError,
-  throwIfAborted,
-} from './dispatch.js';
-import { nativeSearchEnabled, unwrapConfig } from './config.js';
-import { endpointFor, planSearch, resolveRouteProfile, supportsNativeSearch } from './routes.js';
+import { dispatchNativeSearch, resolveApiKey, abortedError, isAbortError, throwIfAborted } from './dispatch.js';
+import { unwrapConfig } from './config.js';
+import { planSearch } from './routes.js';
 
 export const PROVIDER_ID = 'native-preferring';
-
-const DEEPSEEK_MODEL_ROUTES = new Set(['deepseek-official', 'deepseek-account']);
 
 export class NativePreferringSearchProvider {
   id = PROVIDER_ID;
@@ -34,72 +25,60 @@ export class NativePreferringSearchProvider {
     return unwrapConfig(this._config);
   }
 
-  available() {
-    const context = this.currentRequestContext();
-    if (this.resolveStandard(context?.provider) !== undefined) return true;
-    return planSearch(this.ctx, this.config, context).kind === 'native';
+  available(llmProvider) {
+    const plan = this.plan(llmProvider);
+    if (plan.kind === 'native') return true;
+    try {
+      return Boolean(this.resolveStandard(plan.providerId));
+    } catch (error) {
+      // Let execution report the ambiguity instead of appearing unavailable.
+      return error?.code === 'WEB_PROVIDER_AMBIGUOUS';
+    }
   }
 
   async ready(llmProvider) {
-    const providerId = llmProvider ?? this.currentRequestContext()?.provider;
-    if (typeof providerId === 'string' && providerId.trim()) {
-      const profile = resolveRouteProfile(this.ctx, this.config, providerId);
-      if (
-        profile &&
-        supportsNativeSearch(profile.api) &&
-        nativeSearchEnabled(this.config?.routes, providerId, undefined) &&
-        endpointFor(profile.api, profile.baseURL, profile.path)
-      ) {
-        try {
-          await resolveApiKey(this.ctx, profile);
-          return true;
-        } catch {
-          // Native route lacks credentials; fall through to standard provider readiness.
-        }
+    const plan = this.plan(llmProvider);
+    if (plan.kind === 'native') {
+      try {
+        await resolveApiKey(this.ctx, plan.profile);
+        return true;
+      } catch {
+        // A native credential miss can still be served by ordinary search.
       }
     }
-    const standard = this.resolveStandard(providerId);
-    if (!standard) return false;
-    if (typeof standard.available === 'function' && !standard.available()) return false;
-    if (typeof standard.ready === 'function') return Boolean(await standard.ready(providerId));
-    return true;
+    let standard;
+    try {
+      standard = this.resolveStandard(plan.providerId);
+    } catch (error) {
+      return error?.code === 'WEB_PROVIDER_AMBIGUOUS';
+    }
+    return await standard.ready?.(plan.providerId) ?? true;
   }
 
   resolveStandard(llmProvider) {
     const registry = this.ctx.web?.searchProviders;
-    if (!(registry instanceof Map)) return undefined;
-    const configured = typeof this.config.standardProvider === 'string'
-      ? this.config.standardProvider.trim()
-      : '';
-    if (configured && configured !== 'auto') {
-      if (configured === PROVIDER_ID) return undefined;
-      const provider = registry.get(configured);
-      if (!provider || provider === this) return undefined;
-      return provider;
-    }
-    const preferred = DEEPSEEK_MODEL_ROUTES.has(llmProvider)
-      ? ['deepseek-official', 'deepseek-search-api']
-      : ['deepseek-search-api', 'deepseek-official'];
-    const candidates = [];
-    const seen = new Set([PROVIDER_ID]);
-    for (const id of [...preferred, ...registry.keys()]) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const provider = registry.get(id);
-      if (provider && provider !== this) candidates.push(provider);
-    }
-    return candidates.find((provider) => (typeof provider.available === 'function' ? provider.available() : true))
-      ?? candidates[0];
+    const searchProviders = new Map(registry instanceof Map ? registry : []);
+    searchProviders.delete(PROVIDER_ID);
+    const configured = this.config.standardProvider?.trim();
+    const configuredId = !configured || configured === 'auto' ? undefined : configured;
+    // Run DSH's own selection rules on a separate registry. The live registry
+    // and its explicit preference remain untouched, even for concurrent calls.
+    return WebRuntime.prototype.selectSearchProvider.call({
+      config: { searchProvider: { get: () => configuredId } },
+      searchProviders,
+    }, llmProvider);
   }
 
-  currentRequestContext() {
+  plan(llmProvider, config = this.config) {
     const agents = typeof this.ctx.get === 'function' ? this.ctx.get('agents') : this.ctx.agents;
-    return agents?.currentInitiator?.()?.session?.requestContext?.();
+    const context = agents?.currentInitiator?.()?.session?.requestContext?.();
+    return planSearch(this.ctx, config, context, llmProvider);
   }
 
   async search(request, signal) {
     throwIfAborted(signal);
-    const plan = planSearch(this.ctx, this.config, this.currentRequestContext());
+    const config = this.config;
+    const plan = this.plan(request.llmProvider, config);
     if (plan.kind === 'standard') return this.standardSearch(request, signal, plan);
     try {
       return await dispatchNativeSearch({
@@ -107,7 +86,7 @@ export class NativePreferringSearchProvider {
         api: plan.api,
         profile: plan.profile,
         request,
-        defaults: this.config,
+        defaults: config,
         signal,
         fetchImpl: this.fetchImpl,
       });
@@ -123,24 +102,25 @@ export class NativePreferringSearchProvider {
     }
   }
 
-  async standardSearch(request, signal, plan) {
-    const provider = this.resolveStandard(plan.providerId);
-    if (this.config.debug === true && typeof this.ctx.logger?.info === 'function') {
-      this.ctx.logger.info(
-        'dshplus-native-search: route "%s" model "%s" selected ordinary search "%s" [%s]%s',
-        plan.providerId ?? 'unknown',
-        plan.model ?? 'unknown',
-        provider?.id ?? this.config.standardProvider,
-        plan.reason,
-        plan.reason === 'native-failed' ? `: ${inspect(plan.error, { colors: false })}` : '',
-      );
+  standardSearch(request, signal, plan) {
+    let provider;
+    try {
+      provider = this.resolveStandard(plan.providerId);
+    } finally {
+      if (this.config.debug === true && typeof this.ctx.logger?.info === 'function') {
+        this.ctx.logger.info(
+          'dshplus-native-search: route "%s" model "%s" selected ordinary search "%s" [%s]%s',
+          plan.providerId ?? 'unknown',
+          plan.model ?? 'unknown',
+          provider?.id ?? this.config.standardProvider,
+          plan.reason,
+          plan.reason === 'native-failed' ? `: ${inspect(plan.error, { colors: false })}` : '',
+        );
+      }
     }
-    if (!provider) {
-      throw new SearchProviderError(
-        `no ordinary web search provider is registered as "${this.config.standardProvider}"`,
-        ERROR_CODES.STANDARD_MISSING,
-      );
-    }
-    return provider.search(request, signal);
+    const routedRequest = request.llmProvider === undefined && plan.providerId !== undefined
+      ? { ...request, llmProvider: plan.providerId }
+      : request;
+    return provider.search(routedRequest, signal);
   }
 }

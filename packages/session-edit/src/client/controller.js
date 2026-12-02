@@ -241,6 +241,9 @@ export function createClientController(options) {
         if (disposed) return;
         await openResult(result, epoch);
       } catch (error) {
+        if (error?.details?.historyUpdated) {
+          drafts.delete(draftKey(current.sessionId, current.eventSeq, current.messageId));
+        }
         if (!await reportSavedFailure(current.sessionId, epoch, error)) {
           updatePanel({ busy: false, error: errorOf(error) }, epoch);
         }

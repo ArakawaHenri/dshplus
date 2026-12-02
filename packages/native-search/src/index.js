@@ -2,7 +2,7 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { Config, hasVolatileFields, nativeSearchEnabled, resolveConfig } from './config.js';
 import { NativePreferringSearchProvider, PROVIDER_ID } from './provider.js';
 import { remoteContribution } from './remote.js';
-import { configuredPiAiModels, resolveRouteProfile, supportsNativeSearch } from './routes.js';
+import { activePiAiRoute, endpointFor, resolveRouteProfile, supportsNativeSearch } from './routes.js';
 
 export { Config, PROVIDER_ID, NativePreferringSearchProvider, resolveConfig, remoteContribution };
 
@@ -17,27 +17,31 @@ export async function listNativeSearchModels(ctx, config) {
   const registered = llm.listProviders();
   const providers = await Promise.all(
     registered.map(async (provider) => {
-      const profile = resolveRouteProfile(ctx, config, provider.id);
-      const api = supportsNativeSearch(profile?.api) ? profile.api : null;
-      const routeDisabled = config?.routes?.[provider.id]?.nativeSearch === false;
-      let rawModels = [];
-      if (typeof llm.listModels === 'function') {
-        try {
-          rawModels = await llm.listModels(provider.id);
-        } catch {
-          rawModels = [];
-        }
+      let rawModels;
+      try {
+        rawModels = await llm.listModels?.(provider.id);
+      } catch {
+        // The active pi-ai catalog can still describe models before a key is set.
       }
+      const active = activePiAiRoute(ctx, provider.id) ?? null;
       if (!Array.isArray(rawModels) || rawModels.length === 0) {
-        rawModels = configuredPiAiModels(ctx, provider.id);
+        rawModels = active?.models.getModels(provider.id) ?? [];
       }
-      const models = Array.isArray(rawModels)
-        ? rawModels.map((model) => ({
-            id: model.id,
-            name: model.name || model.id,
-            enabled: nativeSearchEnabled(config?.routes, provider.id, model.id),
-          }))
-        : [];
+      const routeDisabled = config?.routes?.[provider.id]?.nativeSearch === false;
+      const candidates = rawModels.map(model => {
+        const profile = resolveRouteProfile(ctx, config, provider.id, model.id, active);
+        const modelApi = supportsNativeSearch(profile?.api) && endpointFor(profile.api, profile.baseURL, profile.path)
+          ? profile.api
+          : null;
+        return { model, api: modelApi };
+      });
+      const api = candidates.find(candidate => candidate.api)?.api ?? null;
+      const models = candidates.map(({ model, api: modelApi }) => ({
+        id: model.id,
+        name: model.name || model.id,
+        enabled: nativeSearchEnabled(config?.routes, provider.id, model.id),
+        ...(api && !modelApi ? { supported: false } : {}),
+      }));
       return {
         id: provider.id,
         name: provider.name || provider.id,
@@ -72,8 +76,10 @@ function preferNativeSearch(ctx, provider) {
   // scoped to this plugin and leave explicit Web preferences in effect.
   function selectSearchProvider(llmProvider) {
     const configured = this.config.searchProvider.get() ?? this.searchProviderEnv;
-    if (configured === undefined && provider.available()) return provider;
-    return select.call(this, llmProvider);
+    if (configured !== undefined) return select.call(this, llmProvider);
+    if (provider.available(llmProvider)) return provider;
+    // On selection failure, keep the error that ordinary DSH search would report.
+    return provider.resolveStandard(provider.plan(llmProvider).providerId);
   }
 
   ctx.effect(() => {

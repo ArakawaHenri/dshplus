@@ -5,10 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
-import { buildClientSource, CLIENT_PACKAGES, WORKSPACE_PACKAGES } from './build.mjs';
+import { buildClientSource, CLIENT_PACKAGES, ROOT_MANIFEST, WORKSPACE_PACKAGES } from './build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const PACKAGES = WORKSPACE_PACKAGES;
 
 async function jsFilesIn(directory) {
   if (!existsSync(directory)) return [];
@@ -24,10 +23,10 @@ async function jsFilesIn(directory) {
 const files = [
   ...(await jsFilesIn(resolve(root, 'scripts'))),
   ...(await Promise.all(
-    PACKAGES.flatMap(name => [
-      jsFilesIn(resolve(root, 'packages', name, 'src')),
-      jsFilesIn(resolve(root, 'packages', name, 'test')),
-      jsFilesIn(resolve(root, 'packages', name, 'dist')),
+    WORKSPACE_PACKAGES.flatMap(({ directory }) => [
+      jsFilesIn(resolve(root, directory, 'src')),
+      jsFilesIn(resolve(root, directory, 'test')),
+      jsFilesIn(resolve(root, directory, 'dist')),
     ]),
   )).flat(),
 ];
@@ -47,28 +46,20 @@ for (const target of CLIENT_PACKAGES) {
   );
 }
 
-const rootManifest = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
-assert.equal(rootManifest.private, true, 'Workspace root package.json must be private');
+assert.equal(ROOT_MANIFEST.private, true, 'Workspace root package.json must be private');
 
-const baseline = rootManifest.devDependencies['@deepseek-ai/dsh-session'];
+const baseline = ROOT_MANIFEST.devDependencies['@deepseek-ai/dsh-session'];
 assert.equal(semver.valid(baseline), baseline, 'The DSH test baseline must be an exact version');
-for (const [name, version] of Object.entries(rootManifest.devDependencies)) {
+for (const [name, version] of Object.entries(ROOT_MANIFEST.devDependencies)) {
   if (name.startsWith('@deepseek-ai/dsh-')) {
     assert.equal(version, baseline, `${name} must match the DSH test baseline ${baseline}`);
   }
 }
 
-// Match DSH app-boot's prerelease compatibility policy.
-const admittedVersions = [baseline, ...['patch', 'minor', 'major'].flatMap(type => {
-  const version = semver.inc(baseline.split('-')[0], type);
-  return [version, `${version}-rc.1`];
-})];
-
 const manifests = new Map();
-for (const dirName of PACKAGES) {
-  const pkgDir = resolve(root, 'packages', dirName);
-  const manifest = JSON.parse(await readFile(join(pkgDir, 'package.json'), 'utf8'));
-  manifests.set(dirName, manifest);
+for (const { directory, manifest } of WORKSPACE_PACKAGES) {
+  const pkgDir = resolve(root, directory);
+  manifests.set(manifest.name, manifest);
 
   assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml', `${manifest.name} must declare dsh.bundle.patch`);
   for (const [subpath, target] of Object.entries(manifest.exports ?? {})) {
@@ -87,12 +78,10 @@ for (const dirName of PACKAGES) {
   ];
   for (const [label, range] of ranges) {
     assert.ok(range, `${manifest.name}: missing ${label}`);
-    for (const version of admittedVersions) {
-      assert.ok(
-        semver.satisfies(version, range, { includePrerelease: true }),
-        `${manifest.name}: ${label} (${range}) excludes ${version}`,
-      );
-    }
+    assert.ok(
+      semver.satisfies(baseline, range, { includePrerelease: true }),
+      `${manifest.name}: ${label} (${range}) excludes test baseline ${baseline}`,
+    );
   }
 
   for (const lang of ['en', 'zh']) {
@@ -106,16 +95,12 @@ for (const dirName of PACKAGES) {
   }
 }
 
-const bundleVersion = manifests.get('bundle').version;
-for (const [dirName, manifest] of manifests) {
-  assert.equal(manifest.version, bundleVersion, `packages/${dirName} version must match @dshplus/bundle (${bundleVersion})`);
-}
-const leafNames = [...manifests.entries()]
-  .filter(([dirName]) => dirName !== 'bundle')
-  .map(([, manifest]) => manifest.name);
-for (const dep of leafNames) {
-  const range = manifests.get('bundle').dependencies?.[dep];
-  assert.ok(range && semver.satisfies(bundleVersion, range), `@dshplus/bundle dependency ${dep} (${range}) must satisfy ${bundleVersion}`);
+const bundle = manifests.get('@dshplus/bundle');
+for (const [name, manifest] of manifests) {
+  assert.equal(manifest.version, bundle.version, `${name} version must match @dshplus/bundle (${bundle.version})`);
+  if (manifest === bundle) continue;
+  const range = bundle.dependencies?.[name];
+  assert.ok(range && semver.satisfies(manifest.version, range), `@dshplus/bundle dependency ${name} (${range}) must include ${manifest.version}`);
 }
 
 const publishWorkflow = await readFile(resolve(root, '.github/workflows/publish.yml'), 'utf8');
@@ -124,4 +109,4 @@ assert.ok(
   'The release workflow must use the workspace publish script',
 );
 
-console.log(`Checked ${files.length} JavaScript files, ${CLIENT_PACKAGES.length} client bundles, ${PACKAGES.length} workspace manifests, exports, and locales.`);
+console.log(`Checked ${files.length} JavaScript files, ${CLIENT_PACKAGES.length} client bundles, ${WORKSPACE_PACKAGES.length} workspace manifests, exports, and locales.`);

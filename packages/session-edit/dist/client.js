@@ -328,6 +328,9 @@
           if (disposed) return;
           await openResult(result, epoch);
         } catch (error) {
+          if (error?.details?.historyUpdated) {
+            drafts.delete(draftKey(current.sessionId, current.eventSeq, current.messageId));
+          }
           if (!await reportSavedFailure(current.sessionId, epoch, error)) {
             updatePanel({ busy: false, error: errorOf(error) }, epoch);
           }
@@ -421,44 +424,6 @@
     };
   }
 
-  // packages/session-edit/src/client/native-composer.js
-  function useNativePrimary(React, marker, sessionId) {
-    const [anchor, setAnchor] = React.useState(null);
-    React.useLayoutEffect(() => {
-      const card = marker.current?.closest("[data-composer-card]");
-      if (!card) return;
-      const update = () => {
-        const hidden = Boolean(marker.current?.parentElement?.closest("[hidden]"));
-        const button = hidden ? void 0 : [...card.querySelectorAll("button")].findLast(
-          (item) => !item.closest("[data-session-edit-control]") && item.parentElement?.contains(marker.current)
-        );
-        const editor = card.querySelector("[contenteditable]");
-        const editable = editor?.getAttribute("contenteditable") === "true";
-        const next = button ? { button, parent: button.parentElement, className: button.className, editable, disabled: button.disabled } : null;
-        setAnchor(
-          (previous) => previous?.button === next?.button && previous?.parent === next?.parent && previous?.className === next?.className && previous?.editable === next?.editable && previous?.disabled === next?.disabled ? previous : next
-        );
-      };
-      update();
-      const observer = new MutationObserver(update);
-      observer.observe(card, {
-        subtree: true,
-        childList: true,
-        attributes: true,
-        attributeFilter: ["disabled", "contenteditable", "class", "hidden"]
-      });
-      return () => observer.disconnect();
-    }, [sessionId]);
-    return anchor;
-  }
-  function usePrimaryReplacement(React, anchor, active) {
-    React.useLayoutEffect(() => {
-      if (!active || !anchor) return;
-      anchor.button.setAttribute("data-session-edit-suppressed", "");
-      return () => anchor.button.removeAttribute("data-session-edit-suppressed");
-    }, [anchor?.button, active]);
-  }
-
   // packages/session-edit/src/client/native-session.js
   function createSessionReloader(sessions) {
     const pending = /* @__PURE__ */ new Map();
@@ -501,6 +466,41 @@
       }).finally(() => pending.delete(sessionId));
       pending.set(sessionId, entry);
       return entry.promise;
+    };
+  }
+
+  // packages/session-edit/src/client/resumed-turn.js
+  function stoppedLabelStyles(snapshot, turn) {
+    const nodes = (keys) => keys.map((key) => snapshot.nodes.get(key)).filter(Boolean);
+    const next = nodes(snapshot.locations.getStep(turn + 1, 1));
+    if (!next.some((node) => node.kind === "assistant-step")) return "";
+    const hasNewInput = next.some(({ kind, data }) => {
+      if (kind === "turn-trigger") return data.source?.kind !== "retry" || data.content?.length !== 0;
+      return kind === "user" || kind === "steering";
+    });
+    if (hasNewInput) return "";
+    const scope = `[data-chat-flow]:not([data-step-process-content]):has([data-dshplus-resumed-turn="${turn}"])`;
+    const seat = '> [data-slot="conversation.chat.node"]';
+    const summary = `${scope} [data-chat-flow-kind="turn-process"][data-chat-turn="${turn}"] ${seat}`;
+    const labels = [`${summary} > span[role="status"]`, `${summary} > button[data-turn-process]:disabled`];
+    for (const node of nodes(snapshot.locations.getTurn(turn))) {
+      if (node.kind !== "assistant-step" || node.data.status !== "interrupted") continue;
+      const reply = `${scope} [data-chat-flow-kind="assistant-step"][data-chat-node-key=${CSS.escape(node.key)}]`;
+      const hasResponse = node.data.blocks.some((block) => block.kind !== "reasoning" && block.kind !== "tool-call");
+      const part = hasResponse ? ':not([data-chat-group-part="reasoning"])' : "";
+      labels.push(`${reply}${part} ${seat} > div > div > span:last-child`);
+    }
+    return `${labels.join(",\n")} { display: none; }`;
+  }
+  function createResumedTurnTail(React) {
+    function ResumedTurnStyles({ turn, useChat }) {
+      const css = useChat((snapshot) => stoppedLabelStyles(snapshot, turn));
+      return css ? React.createElement("style", { "data-dshplus-resumed-turn": turn }, css) : null;
+    }
+    return function ResumedTurnTail({ turn, useChat }) {
+      const reason = turn?.end?.data.reason;
+      if (reason?.kind !== "aborted" || reason.reason?.kind !== "user") return null;
+      return React.createElement(ResumedTurnStyles, { turn: turn.turn, useChat });
     };
   }
 
@@ -547,6 +547,7 @@
     "error.host-error": "Host error",
     "error.closing": "Plugin is unloading",
     "error.unsupported-backend": "JSONL storage required",
+    "error.regeneration-archived": "Saved, but the session was archived before regeneration",
     "error.regeneration-failed": "Saved, but regeneration failed",
     "error.refresh-failed": "Updated, please reopen session"
   };
@@ -594,12 +595,13 @@
     "error.host-error": "\u6267\u884C\u5931\u8D25",
     "error.closing": "\u63D2\u4EF6\u6B63\u5728\u5378\u8F7D",
     "error.unsupported-backend": "\u4EC5\u652F\u6301 JSONL \u5B58\u50A8",
+    "error.regeneration-archived": "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u4F1A\u8BDD\u5728\u91CD\u65B0\u751F\u6210\u524D\u5DF2\u5F52\u6863",
     "error.regeneration-failed": "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u672A\u80FD\u91CD\u65B0\u751F\u6210",
     "error.refresh-failed": "\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u4F1A\u8BDD"
   };
 
   // packages/session-edit/src/client/styles.css
-  var styles_default = ".dsh-se-row {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  min-width: 0;\n}\n\n.dsh-se-row-actions,\n.dsh-se-editor-actions {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.dsh-se-row-actions {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n\n.dsh-se-row-actions time { margin-right: 6px; }\n\n.dsh-se-action {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dsh-se-action:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dsh-se-action:disabled,\n.dsh-se-action[aria-disabled='true'] { opacity: .4; cursor: default; }\n\n.dsh-se-row > .dsh-se-row-actions { opacity: 0; }\n.dsh-se-row:hover > .dsh-se-row-actions,\n.dsh-se-row:focus-within > .dsh-se-row-actions { opacity: 1; }\n\n.dsh-se-editor { width: 100%; min-width: 0; }\n.dsh-se-editor-field { display: flex; border: 0; padding: 0; margin: 0; min-width: 0; }\n.dsh-se-editor-input {\n  width: 100%;\n  min-height: 72px;\n  max-height: 320px;\n  padding: 10px 12px;\n  font-family: var(--dsw-font-family);\n  font-size: var(--dsh-content-font-size, 14px);\n  line-height: calc(24px + var(--dsh-content-font-delta, 0px));\n}\n.dsh-se-editor-actions { gap: 8px; margin-top: 8px; }\n\n.dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }\n.dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }\n\n[data-session-edit-suppressed] { display: none !important; }\n.dsh-se-primary-seat { display: inline-flex; flex: none; }\n/* Used only if a host replaces the InputBar and no native primary can be found. */\n.dsh-se-primary {\n  display: grid;\n  place-items: center;\n  width: 34px;\n  height: 34px;\n  border: 0;\n  border-radius: 999px;\n  background: var(--dsw-alias-button-info-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n  cursor: pointer;\n}\n.dsh-se-primary:disabled { opacity: .4; cursor: default; }\n\n@media (hover: none), (max-width: 720px) {\n  .dsh-se-row > .dsh-se-row-actions { opacity: 1; }\n}\n@media (pointer: coarse) {\n  .dsh-se-action { min-width: 36px; min-height: 36px; }\n}\n";
+  var styles_default = ".dsh-se-row {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  min-width: 0;\n}\n\n.dsh-se-row-actions,\n.dsh-se-editor-actions {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.dsh-se-row-actions {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n\n.dsh-se-row-actions time { margin-right: 6px; }\n\n.dsh-se-action {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dsh-se-action:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dsh-se-action:disabled,\n.dsh-se-action[aria-disabled='true'] { opacity: .4; cursor: default; }\n\n.dsh-se-row > .dsh-se-row-actions { opacity: 0; }\n.dsh-se-row:hover > .dsh-se-row-actions,\n.dsh-se-row:focus-within > .dsh-se-row-actions { opacity: 1; }\n\n.dsh-se-editor { width: 100%; min-width: 0; }\n.dsh-se-editor-field { display: flex; border: 0; padding: 0; margin: 0; min-width: 0; }\n.dsh-se-editor-input {\n  width: 100%;\n  min-height: 72px;\n  max-height: 320px;\n  padding: 10px 12px;\n  font-family: var(--dsw-font-family);\n  font-size: var(--dsh-content-font-size, 14px);\n  line-height: calc(24px + var(--dsh-content-font-delta, 0px));\n}\n.dsh-se-editor-actions { gap: 8px; margin-top: 8px; }\n\n.dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }\n.dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }\n\n.dsh-se-continue {\n  display: grid;\n  place-items: center;\n  width: 34px;\n  height: 34px;\n  border: 0;\n  border-radius: 999px;\n  background: var(--dsw-alias-button-info-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n  cursor: pointer;\n}\n.dsh-se-continue:disabled { opacity: .4; cursor: default; }\n\n@media (hover: none), (max-width: 720px) {\n  .dsh-se-row > .dsh-se-row-actions { opacity: 1; }\n}\n@media (pointer: coarse) {\n  .dsh-se-action { min-width: 36px; min-height: 36px; }\n}\n";
 
   // packages/session-edit/src/client/mount.js
   var stripMeta = ({ meta: _meta, ...rest }) => rest;
@@ -632,7 +634,7 @@
     const date = new Date(time);
     return date.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   }
-  function mountSessionEdit(ctx, React, { createPortal }, ui) {
+  function mountSessionEdit(ctx, React, ui) {
     const h = React.createElement;
     const {
       Button,
@@ -766,13 +768,19 @@
         ...data.referenceLabels === void 0 ? {} : { sessionLabels: data.referenceLabels },
         ...data.skillNames === void 0 ? {} : { skillNames: data.skillNames }
       }), [data.referenceLabels, data.skillNames]);
-      const supported = Array.isArray(data.content) && data.content.length > 0 && prepared.extraBlocks.length === 0 && (Boolean(prepared.text.trim()) || prepared.attachments.length > 0);
+      const supported = Array.isArray(data.content) && data.content.length > 0 && prepared.extraBlocks.length === 0;
+      const empty = !prepared.text.trim() && prepared.attachments.length === 0;
       const session = state.sessions[props.sessionId]?.value;
       const owned = session?.ordinary === false;
       const archived = session?.archived === true;
-      const tooLong = supported && prepared.text.length > 131072;
-      const editable = data.source?.kind === "user" && Number.isSafeInteger(data.seq) && data.seq >= 0 && supported && !owned && !archived && !tooLong;
-      const reason = owned ? t("error.owned-session") : archived ? t("error.archived") : tooLong ? t("error.message-too-large") : t("plainTextOnly");
+      const humanMessage = data.source?.kind === "user" && Number.isSafeInteger(data.seq) && data.seq >= 0;
+      let reason;
+      if (owned) reason = t("error.owned-session");
+      else if (archived) reason = t("error.archived");
+      else if (!humanMessage || !supported) reason = t("plainTextOnly");
+      else if (empty) reason = t("error.empty-message");
+      else if (prepared.text.length > 131072) reason = t("error.message-too-large");
+      const editable = reason === void 0;
       const target = {
         sessionId: props.sessionId,
         eventSeq: data.seq,
@@ -794,7 +802,6 @@
           "data-session-edit-message": data.seq,
           "data-chat-steering-batch": batchStart ? "start" : void 0
         },
-        props.node.kind === "user" && typeof props.renderSlotChain === "function" && props.renderSlotChain("conversation.chat.user.before", { source: data.source, kind: props.node.kind }, { fallback: null }),
         editing ? h(
           React.Fragment,
           null,
@@ -832,41 +839,37 @@
     function ComposerContinue(props) {
       const t = useTranslation();
       const allowed = canExecute(props);
+      const promptAllowed = props.useAccess("session/prompt") !== false;
       const running = props.useSession((s) => s.running);
       const openState = props.useSession((s) => s.openState);
-      const removed = props.useSession((s) => s.removed);
+      const unavailable = props.useSession((s) => s.removed || s.subagent != null || s.pendingSubmissions.length > 0);
       const input = props.useInput((s) => s);
+      const nativeContinue = props.useProjection("conversationContinuation");
+      const queued = props.useProjection("inbox", (inbox) => Boolean(inbox?.["next-turn"]?.length || inbox?.["next-step"]?.length));
+      const block = props.composerBlock;
+      const blocked = React.useSyncExternalStore(block.subscribe, block.getSnapshot) !== void 0;
       const entry = useState((s) => s.sessions[props.sessionId]);
       const busy = useState(() => controller.isBusy(props.sessionId, "continue"));
-      const marker = React.useRef(null);
-      const anchor = useNativePrimary(React, marker, props.sessionId);
       React.useEffect(() => {
-        if (allowed && props.sessionId && !running) void controller.loadSession(props.sessionId, true).catch(() => {
-        });
+        if (allowed && props.sessionId && !running && openState === "open") {
+          void controller.loadSession(props.sessionId, true).catch(() => {
+          });
+        }
       }, [props.sessionId, allowed, running, openState]);
       const facts = entry?.value;
-      const available = allowed && !removed && !running && input?.phase === "plain" && !input.draft.trim() && input.attachmentIds.length === 0 && input.queue.length === 0 && facts?.ordinary && !facts.archived && facts.status !== "running" && facts.continuation.available;
-      const replace = Boolean(available && anchor?.editable && anchor.disabled);
-      usePrimaryReplacement(React, anchor, replace);
-      const button = h(
+      if (nativeContinue != null || !allowed || !promptAllowed || blocked || queued || unavailable || running || openState !== "open" || input?.phase !== "plain" || input.draft.trim() || input.attachmentIds.length > 0 || input.queue.length > 0 || !facts?.ordinary || facts.archived || facts.status === "running" || !facts.continuation.available) return null;
+      return h(
         Tooltip,
         { label: t("confirmContinue"), side: "top", portal: true },
         h("button", {
           type: "button",
-          className: anchor?.className || "dsh-se-primary",
+          className: "dsh-se-continue",
           "aria-label": t("confirmContinue"),
           "data-testid": "session-edit-resume",
           disabled: busy || entry?.loading,
           onMouseDown: (event) => event.preventDefault(),
           onClick: () => void controller.continueSession(props.sessionId)
         }, h(PlayIcon, { size: 20 }))
-      );
-      return h(
-        React.Fragment,
-        null,
-        h("span", { ref: marker, hidden: true, "data-session-edit-control": true }),
-        replace && createPortal(h("span", { className: "dsh-se-primary-seat", "data-session-edit-control": true }, button), anchor.parent),
-        available && !anchor && h("span", { "data-session-edit-control": true }, button)
       );
     }
     function Overlay() {
@@ -892,13 +895,15 @@
     }
     const register = (name, options, component) => ctx.slots.inject(name, () => ctx.slots.register({ name, ...options }, component));
     register("shell.overlay", { id: "dshplus-session-edit.dialog", order: 120 }, Overlay);
-    register("conversation.chat.node", {
-      key: "user",
-      priority: -100,
-      children: { "conversation.chat.user.before": { kind: "chain", scope: "session" } }
-    }, UserMessage);
+    register("conversation.chat.node", { key: "user", priority: -100 }, UserMessage);
     register("conversation.chat.node", { key: "steering", priority: -100 }, UserMessage);
-    register("conversation.input.right", { id: "dshplus-session-edit.primary", order: 100 }, ComposerContinue);
+    register("conversation.chat.turnTail", { id: "dshplus-session-edit.resumed" }, createResumedTurnTail(React));
+    ctx.inject(["conversation", "slots"], ({ conversation, slots }) => {
+      const blocks = conversation.blocks;
+      if (typeof blocks?.storeFor !== "function") return;
+      const name = "conversation.input.right";
+      slots.inject(name, () => slots.register({ name, id: "dshplus-session-edit.primary", order: 100 }, (props) => h(ComposerContinue, { ...props, composerBlock: blocks.storeFor(props.sessionId) })));
+    });
   }
 
   // packages/session-edit/src/client/entry.js
@@ -906,7 +911,6 @@
     id: "@dshplus/session-edit",
     factory(require2) {
       const React = require2("react");
-      const ReactDOM = require2("react-dom");
       const ui = require2("@deepseek-ai/dsh-client-ui-primitives");
       return {
         inject: ["remote"],
@@ -914,7 +918,7 @@
           await ctx.remote.$mount(remoteContribution());
           ctx.inject(
             ["slots", "locale", "remote", "remote.sessionEdit", "sessions", "uiWorkspace"],
-            (uiCtx) => mountSessionEdit(uiCtx, React, ReactDOM, ui)
+            (uiCtx) => mountSessionEdit(uiCtx, React, ui)
           );
         }
       };

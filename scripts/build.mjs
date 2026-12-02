@@ -1,40 +1,31 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { glob, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = new URL('../', import.meta.url);
 
-export const WORKSPACE_PACKAGES = Object.freeze([
-  'bundle',
-  'native-search',
-  'session-edit',
-  'session-delete',
-  'no-telemetry',
-]);
+export const ROOT_MANIFEST = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+const patterns = ROOT_MANIFEST.workspaces.map(pattern => `${pattern}/package.json`);
+const manifestPaths = [];
+for await (const path of glob(patterns, { cwd: fileURLToPath(root) })) manifestPaths.push(path);
 
-export const CLIENT_PACKAGES = Object.freeze([
-  {
-    name: 'native-search',
-    entry: 'packages/native-search/src/client/entry.js',
-    output: 'packages/native-search/dist/client.js',
-  },
-  {
-    name: 'session-edit',
-    entry: 'packages/session-edit/src/client/entry.js',
-    output: 'packages/session-edit/dist/client.js',
-  },
-  {
-    name: 'session-delete',
-    entry: 'packages/session-delete/src/client/entry.js',
-    output: 'packages/session-delete/dist/client.js',
-  },
-]);
+export const WORKSPACE_PACKAGES = await Promise.all(manifestPaths.sort().map(async path => ({
+  directory: dirname(path).split(sep).join('/'),
+  manifest: JSON.parse(await readFile(resolve(fileURLToPath(root), path), 'utf8')),
+})));
 
-const LOCALE_DIRS = WORKSPACE_PACKAGES.map(name => `packages/${name}/locale`);
+export const CLIENT_PACKAGES = WORKSPACE_PACKAGES
+  .filter(({ manifest }) => manifest.dsh?.client)
+  .map(({ directory, manifest }) => ({
+    name: basename(directory),
+    entry: `${directory}/src/client/entry.js`,
+    output: `${directory}/${manifest.exports['./client'].replace(/^\.\//, '')}`,
+  }));
 
 export async function assertLocaleParity() {
-  for (const dir of LOCALE_DIRS) {
+  for (const { directory } of WORKSPACE_PACKAGES) {
+    const dir = `${directory}/locale`;
     const [enRaw, zhRaw] = await Promise.all([
       readFile(new URL(`${dir}/en.json`, root), 'utf8'),
       readFile(new URL(`${dir}/zh.json`, root), 'utf8'),

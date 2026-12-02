@@ -152,6 +152,67 @@ test('retry keeps a model selected while an older request was being prepared', o
   assert.equal(f.requests.at(-1).model, 'model-b');
 });
 
+test('a blank historical message is reported as empty', options, async t => {
+  const f = await createRuntime(t);
+  const target = { type: 'user/message', seq: 0, time: 1, data: human('   '), surfaceOp: 'append' };
+  const source = await f.createSource({ seed: [target] });
+  const facts = await f.engine.inspect({ sessionId: source.agent.id, eventSeq: target.seq });
+  assert.equal(facts.message.editable, false);
+  assert.equal(facts.message.reason, 'empty-message');
+  await assert.rejects(f.engine.execute(editCommand(source.agent, target)), code('empty-message'));
+});
+
+test('regeneration uses model selection and settings written after the initial snapshot', options, async t => {
+  const f = await createRuntime(t);
+  const source = await f.createSource();
+  const target = userEvents(await f.send(source.agent, 'Original request.'))[0];
+  const snapshot = f.host.snapshot.bind(f.host);
+  t.mock.method(f.host, 'snapshot', async id => {
+    const observed = await snapshot(id);
+    source.agent.model.select({ provider: 'offline', model: 'newly-selected' });
+    source.agent.session.append('session/title', { title: 'New title', messageSeqs: [], source: { kind: 'user' } });
+    return observed;
+  });
+  await f.engine.execute(editCommand(source.agent, target));
+  const regenerated = f.ctx.agents.get(source.agent.id);
+  await regenerated.whenIdle();
+  assert.equal(f.requests.at(-1).model, 'newly-selected');
+  assert.equal(regenerated.session.snapshotEvents().findLast(event => event.type === 'session/title').data.title, 'New title');
+});
+
+test('new human input in the locked log is preserved and prevents overwriting it', options, async t => {
+  const f = await createRuntime(t);
+  const source = await f.createSource();
+  const before = await f.send(source.agent, 'Original request.');
+  const target = userEvents(before)[0];
+  const id = source.agent.id;
+  await source.dispose();
+  const persistence = f.ctx.sessionPersistence;
+  const open = persistence.open.bind(persistence);
+  const pending = human('New input from a second window.');
+  let appended = false;
+  t.mock.method(persistence, 'open', async (sessionId, access, ...args) => {
+    if (access === 'write' && !appended) {
+      appended = true;
+      const writer = await open(sessionId, access, ...args);
+      try {
+        await writer.append([{
+          type: 'agent/inbox/spliced', seq: before.length, time: Date.now(),
+          data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [pending] },
+        }]);
+      } finally {
+        await writer.close();
+      }
+    }
+    return open(sessionId, access, ...args);
+  });
+  await assert.rejects(f.engine.execute(editCommand(source.agent, target)), code('session-changed'));
+  const after = await f.readStored(id);
+  assert.deepEqual(after.slice(0, before.length), before);
+  assert.deepEqual(after.at(-1).data.inserted, [pending]);
+  assert.equal(f.requests.length, 1);
+});
+
 test('subagent sessions and delegated sessions cannot be edited even without parent lineage', options, async t => {
   const f = await createRuntime(t);
   const subagent = await f.createSource({ meta: { origin: 'subagent' } });
@@ -348,6 +409,51 @@ test('post-commit activation failure keeps the edited input durable and does not
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.requests.at(-1).messages.filter(m => m.role === 'user').map(text), ['Saved edit.']);
 });
+
+test('archiving during write preparation prevents a history replacement', options, async t => {
+  const f = await createRuntime(t);
+  const source = await f.createSource();
+  const before = await f.send(source.agent, 'Original request.');
+  const persistence = f.ctx.sessionPersistence;
+  const encode = persistence.encodeMaterialization.bind(persistence);
+  t.mock.method(persistence, 'encodeMaterialization', (...args) => {
+    f.workspaceRegistry.archivedSessionIds.push(source.agent.id);
+    return encode(...args);
+  });
+  const command = editCommand(source.agent, userEvents(before)[0], 'edit', 'Must not be saved.');
+  await assert.rejects(f.engine.execute(command), code('archived'));
+  assert.deepEqual((await f.readStored(source.agent.id)).slice(0, before.length), before);
+  assert.equal(f.requests.length, 1);
+});
+
+for (const archiveDuring of ['activation', 'admission']) {
+  test(`archive during post-commit ${archiveDuring} reports saved history without regeneration`, options, async t => {
+    const f = await createRuntime(t);
+    const source = await f.createSource();
+    const before = await f.send(source.agent, 'Original request.');
+    const id = source.agent.id;
+    if (archiveDuring === 'activation') {
+      const resolve = f.host.resolve.bind(f.host);
+      t.mock.method(f.host, 'resolve', async sessionId => {
+        const agent = await resolve(sessionId);
+        f.workspaceRegistry.archivedSessionIds.push(id);
+        return agent;
+      });
+    } else {
+      f.ctx.on('agent/pre-step', () => {
+        f.workspaceRegistry.archivedSessionIds.push(id);
+        return { kind: 'reject' };
+      });
+    }
+    const command = editCommand(source.agent, userEvents(before)[0], 'edit', 'Saved edit.');
+    await assert.rejects(f.engine.execute(command), error =>
+      code('regeneration-archived')(error) && error.data.historyUpdated === true);
+    assert.deepEqual(userEvents(await f.readStored(id)).map(event => text(event.data)), ['Saved edit.']);
+    assert.equal(f.requests.length, 1);
+    f.workspaceRegistry.archivedSessionIds = [];
+    await assert.rejects(f.engine.execute(command), code('session-changed'));
+  });
+}
 
 test('another writer prevents a cold history edit without changing its log', options, async t => {
   const f = await createRuntime(t);

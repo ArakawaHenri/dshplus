@@ -1,6 +1,6 @@
 import { createClientController } from './controller.js';
-import { useNativePrimary, usePrimaryReplacement } from './native-composer.js';
 import { createSessionReloader } from './native-session.js';
+import { createResumedTurnTail } from './resumed-turn.js';
 import enRaw from '../../locale/en.json';
 import zhRaw from '../../locale/zh.json';
 import styles from './styles.css';
@@ -41,7 +41,7 @@ function clock(time) {
     : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-export function mountSessionEdit(ctx, React, { createPortal }, ui) {
+export function mountSessionEdit(ctx, React, ui) {
   const h = React.createElement;
   const {
     Button, InlineEditor, Toast, Tooltip, writeClipboard,
@@ -158,16 +158,19 @@ export function mountSessionEdit(ctx, React, { createPortal }, ui) {
       ...(data.referenceLabels === undefined ? {} : { sessionLabels: data.referenceLabels }),
       ...(data.skillNames === undefined ? {} : { skillNames: data.skillNames }),
     }), [data.referenceLabels, data.skillNames]);
-    const supported = Array.isArray(data.content) && data.content.length > 0 &&
-      prepared.extraBlocks.length === 0 &&
-      (Boolean(prepared.text.trim()) || prepared.attachments.length > 0);
+    const supported = Array.isArray(data.content) && data.content.length > 0 && prepared.extraBlocks.length === 0;
+    const empty = !prepared.text.trim() && prepared.attachments.length === 0;
     const session = state.sessions[props.sessionId]?.value;
     const owned = session?.ordinary === false;
     const archived = session?.archived === true;
-    const tooLong = supported && prepared.text.length > 131072;
-    const editable = data.source?.kind === 'user' && Number.isSafeInteger(data.seq) &&
-      data.seq >= 0 && supported && !owned && !archived && !tooLong;
-    const reason = owned ? t('error.owned-session') : archived ? t('error.archived') : tooLong ? t('error.message-too-large') : t('plainTextOnly');
+    const humanMessage = data.source?.kind === 'user' && Number.isSafeInteger(data.seq) && data.seq >= 0;
+    let reason;
+    if (owned) reason = t('error.owned-session');
+    else if (archived) reason = t('error.archived');
+    else if (!humanMessage || !supported) reason = t('plainTextOnly');
+    else if (empty) reason = t('error.empty-message');
+    else if (prepared.text.length > 131072) reason = t('error.message-too-large');
+    const editable = reason === undefined;
     const target = {
       sessionId: props.sessionId, eventSeq: data.seq, messageId: data.messageId, text: prepared.text, time: data.time,
     };
@@ -183,8 +186,6 @@ export function mountSessionEdit(ctx, React, { createPortal }, ui) {
       'data-session-edit-message': data.seq,
       'data-chat-steering-batch': batchStart ? 'start' : undefined,
     },
-      props.node.kind === 'user' && typeof props.renderSlotChain === 'function' &&
-        props.renderSlotChain('conversation.chat.user.before', { source: data.source, kind: props.node.kind }, { fallback: null }),
       editing
         ? h(React.Fragment, null,
             prepared.attachments.length > 0 && props.renderFactorySlot('conversation.chat.user.content', {
@@ -213,36 +214,39 @@ export function mountSessionEdit(ctx, React, { createPortal }, ui) {
   function ComposerContinue(props) {
     const t = useTranslation();
     const allowed = canExecute(props);
+    const promptAllowed = props.useAccess('session/prompt') !== false;
     const running = props.useSession(s => s.running);
     const openState = props.useSession(s => s.openState);
-    const removed = props.useSession(s => s.removed);
+    const unavailable = props.useSession(s => s.removed || s.subagent != null || s.pendingSubmissions.length > 0);
     const input = props.useInput(s => s);
+    const nativeContinue = props.useProjection('conversationContinuation');
+    const queued = props.useProjection('inbox', inbox =>
+      Boolean(inbox?.['next-turn']?.length || inbox?.['next-step']?.length));
+    const block = props.composerBlock;
+    const blocked = React.useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
     const entry = useState(s => s.sessions[props.sessionId]);
     const busy = useState(() => controller.isBusy(props.sessionId, 'continue'));
-    const marker = React.useRef(null);
-    const anchor = useNativePrimary(React, marker, props.sessionId);
     React.useEffect(() => {
-      if (allowed && props.sessionId && !running) void controller.loadSession(props.sessionId, true).catch(() => {});
+      if (allowed && props.sessionId && !running && openState === 'open') {
+        void controller.loadSession(props.sessionId, true).catch(() => {});
+      }
     }, [props.sessionId, allowed, running, openState]);
     const facts = entry?.value;
-    const available = allowed && !removed && !running && input?.phase === 'plain' &&
-      !input.draft.trim() && input.attachmentIds.length === 0 && input.queue.length === 0 &&
-      facts?.ordinary && !facts.archived && facts.status !== 'running' && facts.continuation.available;
-    const replace = Boolean(available && anchor?.editable && anchor.disabled);
-    usePrimaryReplacement(React, anchor, replace);
-    const button = h(Tooltip, { label: t('confirmContinue'), side: 'top', portal: true },
+    // Stock DSH offers Continue for this projected failure even when our own
+    // continuation policy would also accept it. A null projection is idle.
+    if (nativeContinue != null || !allowed || !promptAllowed || blocked || queued || unavailable || running ||
+        openState !== 'open' || input?.phase !== 'plain' || input.draft.trim() ||
+        input.attachmentIds.length > 0 || input.queue.length > 0 ||
+        !facts?.ordinary || facts.archived || facts.status === 'running' || !facts.continuation.available) return null;
+
+    return h(Tooltip, { label: t('confirmContinue'), side: 'top', portal: true },
       h('button', {
-        type: 'button', className: anchor?.className || 'dsh-se-primary',
+        type: 'button', className: 'dsh-se-continue',
         'aria-label': t('confirmContinue'), 'data-testid': 'session-edit-resume',
         disabled: busy || entry?.loading,
         onMouseDown: event => event.preventDefault(),
         onClick: () => void controller.continueSession(props.sessionId),
       }, h(PlayIcon, { size: 20 })),
-    );
-    return h(React.Fragment, null,
-      h('span', { ref: marker, hidden: true, 'data-session-edit-control': true }),
-      replace && createPortal(h('span', { className: 'dsh-se-primary-seat', 'data-session-edit-control': true }, button), anchor.parent),
-      available && !anchor && h('span', { 'data-session-edit-control': true }, button),
     );
   }
 
@@ -264,11 +268,14 @@ export function mountSessionEdit(ctx, React, { createPortal }, ui) {
 
   const register = (name, options, component) => ctx.slots.inject(name, () => ctx.slots.register({ name, ...options }, component));
   register('shell.overlay', { id: 'dshplus-session-edit.dialog', order: 120 }, Overlay);
-  register('conversation.chat.node', {
-    key: 'user',
-    priority: -100,
-    children: { 'conversation.chat.user.before': { kind: 'chain', scope: 'session' } },
-  }, UserMessage);
+  register('conversation.chat.node', { key: 'user', priority: -100 }, UserMessage);
   register('conversation.chat.node', { key: 'steering', priority: -100 }, UserMessage);
-  register('conversation.input.right', { id: 'dshplus-session-edit.primary', order: 100 }, ComposerContinue);
+  register('conversation.chat.turnTail', { id: 'dshplus-session-edit.resumed' }, createResumedTurnTail(React));
+  ctx.inject(['conversation', 'slots'], ({ conversation, slots }) => {
+    const blocks = conversation.blocks;
+    if (typeof blocks?.storeFor !== 'function') return;
+    const name = 'conversation.input.right';
+    slots.inject(name, () => slots.register({ name, id: 'dshplus-session-edit.primary', order: 100 }, props =>
+      h(ComposerContinue, { ...props, composerBlock: blocks.storeFor(props.sessionId) })));
+  });
 }

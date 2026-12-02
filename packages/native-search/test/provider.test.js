@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { format } from 'node:util';
+import { Context } from '@deepseek-ai/cordis';
+import { WebRuntime } from '@deepseek-ai/dsh-web';
 
 import { NativePreferringSearchProvider, PROVIDER_ID } from '../src/provider.js';
+import * as nativeSearchPlugin from '../src/index.js';
 import { resolveConfig } from '../src/config.js';
-import { PI_AI_PLUGIN } from '../src/routes.js';
+import { piAiFixture } from './pi-ai-fixture.js';
 
 const ENABLED = { routes: { gw: { models: { 'native-model': { nativeSearch: true } } } } };
 const DISABLED = { routes: { gw: { models: { 'native-model': { nativeSearch: false } } } } };
@@ -29,6 +32,7 @@ function makeProvider({
   answer = { status: 200, body: MESSAGES_OK },
   fetchImpl,
   standardSearch,
+  piAi = piAiFixture(providers),
 } = {}) {
   let currentContext = context;
   const standardCalls = [];
@@ -45,9 +49,6 @@ function makeProvider({
   };
   const ctx = {
     get: (name) => {
-      if (name === 'loader') {
-        return { entries: () => [{ options: { name: PI_AI_PLUGIN, config: { providers } } }] };
-      }
       if (name === 'agents') {
         return {
           currentInitiator: () => (currentContext === null
@@ -55,7 +56,7 @@ function makeProvider({
             : { session: { requestContext: () => currentContext } }),
         };
       }
-      return undefined;
+      return piAi.get(name);
     },
     web: { searchProviders: new Map([['deepseek-official', standard]]) },
     logger: { info: (...args) => logs.push(format(...args)) },
@@ -186,7 +187,7 @@ for (const [label, overrides] of [
 ]) {
   test(`native ${label} falls back to standard provider`, async () => {
     const { provider, nativeCalls, standardCalls, logs } = makeProvider(overrides);
-    const request = { query: 'q', maxResults: 4 };
+    const request = { query: 'q', maxResults: 4, llmProvider: 'gw' };
     const signal = new AbortController().signal;
     assert.deepEqual(await provider.search(request, signal), {
       sources: [{ url: 'https://standard.example' }],
@@ -235,7 +236,7 @@ test('debug retains the native failure when the standard provider is missing', a
     answer: { status: 429, body: { error: 'rate limited' } },
   });
   ctx.web.searchProviders.clear();
-  await assert.rejects(provider.search({ query: 'q' }), (error) => error.code === 'WEB_PROVIDER_CONFIGURED_MISSING');
+  await assert.rejects(provider.search({ query: 'q' }), { code: 'WEB_PROVIDER_UNAVAILABLE' });
   assert.equal(logs.length, 1);
   assert.match(logs[0], /HTTP 429/u);
   assert.match(logs[0], /rate limited/u);
@@ -310,6 +311,15 @@ test('empty native result from a completed search is returned without fallback',
   assert.equal(standardCalls.length, 0);
 });
 
+test('completed Responses search with omitted sources and no citations falls back', async () => {
+  const { provider, standardCalls } = makeProvider({
+    answer: { status: 200, body: { output: [{ type: 'web_search_call', status: 'completed', action: { type: 'search' } }] } },
+    providers: { gw: { api: 'openai-responses', baseURL: 'http://host/v1' } },
+  });
+  assert.deepEqual((await provider.search({ query: 'q' })).sources, [{ url: 'https://standard.example' }]);
+  assert.equal(standardCalls.length, 1);
+});
+
 test('enabled route with missing endpoint falls back to standard search', async () => {
   const { provider, nativeCalls, standardCalls } = makeProvider({
     config: ENABLED,
@@ -372,7 +382,7 @@ test('standard search forwards original request and signal and propagates errors
     config: DISABLED,
     standardSearch: async () => { throw failure; },
   });
-  const request = { query: 'q', maxResults: 3 };
+  const request = { query: 'q', maxResults: 3, llmProvider: 'gw' };
   const signal = new AbortController().signal;
   await assert.rejects(provider.search(request, signal), (error) => error === failure);
   assert.equal(nativeCalls.length, 0);
@@ -383,6 +393,8 @@ test('standard search forwards original request and signal and propagates errors
 test('selects configured standardProvider by id', async () => {
   const { provider, ctx } = makeProvider({ config: { ...DISABLED, standardProvider: 'custom' } });
   ctx.web.searchProviders.set('custom', {
+    id: 'custom',
+    available: () => true,
     search: async () => ({ sources: [{ url: 'https://custom.example' }], truncated: false }),
   });
   assert.deepEqual((await provider.search({ query: 'q' })).sources, [{ url: 'https://custom.example' }]);
@@ -494,4 +506,134 @@ test('exposes DSH 0.2.2 picker metadata and ready() without network calls', asyn
   });
   assert.equal(await provider.ready('ready-route'), true);
   assert.equal(await provider.ready('unready-route'), false);
+});
+
+test('explicit request route drives readiness and fallback without borrowing a mismatched model', async () => {
+  const { provider, ctx, nativeCalls, standardCalls } = makeProvider();
+  const observations = [];
+  ctx.web.searchProviders.get('deepseek-official').ready = route => {
+    observations.push(route);
+    return true;
+  };
+  ctx.web.searchProviders.set('deepseek-search-api', {
+    id: 'deepseek-search-api',
+    available: () => true,
+    ready: () => false,
+    search: () => assert.fail('DeepSeek account should select its ordinary provider'),
+  });
+
+  assert.equal(await provider.ready('deepseek-account'), true);
+  const request = { query: 'q', llmProvider: 'deepseek-account' };
+  await provider.search(request);
+  assert.deepEqual(observations, ['deepseek-account']);
+  assert.equal(standardCalls[0].request, request);
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('readiness falls back for an opted-out model or when the route has no matching model', async () => {
+  const { provider, ctx, setContext, nativeCalls } = makeProvider({ config: DISABLED });
+  ctx.web.searchProviders.get('deepseek-official').ready = () => false;
+  assert.equal(await provider.ready('gw'), false);
+  setContext(null);
+  assert.equal(await provider.ready('gw'), false);
+  setContext({ provider: 'gw', model: 'enabled' });
+  assert.equal(await provider.ready('gw'), true);
+  assert.equal(nativeCalls.length, 0);
+});
+
+test('ordinary resolution preserves ambiguity, unavailability, and explicit selection errors', async () => {
+  const { provider, ctx } = makeProvider({ context: null });
+  const registered = ctx.web.searchProviders;
+  registered.clear();
+  for (const id of ['alpha', 'beta']) {
+    registered.set(id, { id, available: () => true, search: () => assert.fail('ambiguous search executed') });
+  }
+  registered.set(PROVIDER_ID, provider);
+  await assert.rejects(provider.search({ query: 'q', llmProvider: 'external' }), { code: 'WEB_PROVIDER_AMBIGUOUS' });
+  assert.equal(registered.get(PROVIDER_ID), provider, 'ordinary selection must not mutate the live registry');
+  for (const id of ['alpha', 'beta']) registered.get(id).available = () => false;
+  await assert.rejects(provider.search({ query: 'q' }), { code: 'WEB_PROVIDER_UNAVAILABLE' });
+  const explicit = makeProvider({ context: null, config: { standardProvider: 'alpha' } }).provider;
+  explicit.ctx.web.searchProviders = registered;
+  await assert.rejects(explicit.search({ query: 'q' }), { code: 'WEB_PROVIDER_CONFIGURED_UNAVAILABLE' });
+});
+
+test('WebRuntime keeps its explicit preference and restores native selection after plugin disposal', async () => {
+  const ctx = new Context();
+  try {
+    await ctx.plugin(WebRuntime, { searchProvider: 'alpha' }).await();
+    const web = ctx.get('web');
+    for (const id of ['alpha', 'beta']) {
+      web.registerSearchProvider({ id, available: () => true, search: async () => ({ sources: [{ url: `https://${id}.test` }], truncated: false }) });
+    }
+    const fiber = ctx.plugin(nativeSearchPlugin, { standardProvider: 'beta' });
+    await fiber.await();
+    assert.equal(web.selectSearchProvider('external').id, 'alpha');
+    assert.equal((await web.search({ query: 'q', llmProvider: 'external' })).sources[0].url, 'https://alpha.test');
+    await fiber.dispose();
+    assert.equal(Object.hasOwn(web, 'selectSearchProvider'), false);
+    assert.equal(web.selectSearchProvider('external').id, 'alpha');
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
+test('missing credential for an active official route keeps readiness and dispatch on the ordinary path', async () => {
+  const { provider, ctx, nativeCalls, standardCalls } = makeProvider({
+    context: { provider: 'openai', model: 'gpt' },
+    providers: { openai: { apiKeyEnv: 'DSH_NATIVE_SEARCH_MISSING_TEST_KEY' } },
+  });
+  const get = ctx.get;
+  ctx.get = name => name === 'launchEnvironment' ? { get: () => undefined } : get(name);
+  ctx.web.searchProviders.get('deepseek-official').ready = () => false;
+  assert.equal(await provider.ready('openai'), false);
+  assert.deepEqual((await provider.search({ query: 'q', llmProvider: 'openai' })).sources, [{ url: 'https://standard.example' }]);
+  assert.equal(nativeCalls.length, 0);
+  assert.equal(standardCalls.length, 1);
+});
+
+test('ordinary auto selection does not give the other DeepSeek route a second preference', async () => {
+  const { provider, ctx } = makeProvider({ context: null });
+  ctx.web.searchProviders.set('third-party', {
+    id: 'third-party', available: () => true, search: () => assert.fail('ambiguous search executed'),
+  });
+  await assert.rejects(provider.search({ query: 'q', llmProvider: 'external' }), { code: 'WEB_PROVIDER_AMBIGUOUS' });
+});
+
+test('gateway expression and credential stay paired, and cross-origin search replaces all inherited auth', async () => {
+  const openai = {
+    baseURL: 'https://gateway.test/v1',
+    apiKeyEnv: 'TEST_GATEWAY_KEY',
+    headers: { Authorization: 'Bearer test-chat-auth', 'x-custom-auth': 'test-chat-secret' },
+  };
+  const piAi = piAiFixture({ openai }, {
+    rawProviders: { openai: { ...openai, baseURL: { __jsExpr: 'fixture' } } },
+  });
+  for (const [override, expectedUrl, expectedKey, expectedCustomAuth, expectedLookup] of [
+    [{}, 'https://gateway.test/v1/responses', 'test-gateway-key', 'test-chat-secret', ['TEST_GATEWAY_KEY']],
+    [{ baseURL: 'https://gateway.test:443/other/v1' }, 'https://gateway.test:443/other/v1/responses', 'test-gateway-key', 'test-chat-secret', ['TEST_GATEWAY_KEY']],
+    [{ baseURL: 'https://search.test/v1' }, 'https://search.test/v1/responses', undefined, undefined, []],
+    [{ baseURL: 'https://search.test/v1', apiKey: 'test-search-key', headers: { 'x-custom-auth': 'test-search-secret' } },
+      'https://search.test/v1/responses', 'test-search-key', 'test-search-secret', []],
+  ]) {
+    const { provider, ctx, nativeCalls } = makeProvider({
+      piAi,
+      context: { provider: 'openai', model: 'm' },
+      answer: { status: 200, body: RESPONSES_OK },
+      config: { routes: { openai: override } },
+    });
+    const get = ctx.get;
+    const lookup = [];
+    ctx.get = name => name === 'credentials' ? {
+      resolve: async ref => { lookup.push(ref); return { value: 'test-gateway-key' }; },
+    } : get(name);
+    await provider.search({ query: 'q', llmProvider: 'openai' });
+    assert.equal(nativeCalls.length, 1);
+    const [{ url, init }] = nativeCalls;
+    assert.equal(url, expectedUrl);
+    assert.equal(init.headers.authorization, expectedKey && `Bearer ${expectedKey}`);
+    assert.equal(init.headers['x-custom-auth'], expectedCustomAuth);
+    assert.equal(init.headers.Authorization, expectedCustomAuth === 'test-chat-secret' ? 'Bearer test-chat-auth' : undefined);
+    assert.deepEqual(lookup, expectedLookup);
+  }
 });

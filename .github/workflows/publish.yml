@@ -24,8 +24,13 @@ jobs:
       - name: Check tag matches bundle version
         run: test "v$(node -p "require('./packages/bundle/package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm ci
+      - run: npx playwright install --with-deps chromium
       - run: npm run check
       - run: npm test
+      - name: Test the installed bundle in DSH Web
+        run: |
+          dsh_version=$(node -p 'require("./package.json").devDependencies["@deepseek-ai/dsh-session"]')
+          npm exec --yes --package="@deepseek-ai/dsh@$dsh_version" -- sh -c 'DSH_CLI="$(command -v dsh)" npm run test:bundle'
       - name: Publish plugins then bundle
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}

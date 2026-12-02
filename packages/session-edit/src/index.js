@@ -1,4 +1,3 @@
-import z from '@deepseek-ai/schemastery';
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { remoteContribution } from './remote.js';
 import { SessionEditEngine } from './service.js';
@@ -14,8 +13,6 @@ export const inject = [
   'sessionPersistence',
   'workspaceRegistry',
 ];
-
-export const Config = z.object({});
 
 export class SessionEditService extends TypertRemoteService {
   constructor(ctx, engine) {

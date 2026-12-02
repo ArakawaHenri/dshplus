@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fixtureModel, fixtureProvider, startFixtureModel, verifyBrowser } from './smoke-browser.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temp = await mkdtemp(join(tmpdir(), 'dshplus-smoke-'));
@@ -17,9 +18,18 @@ const prefix = scriptCli ? [cli] : [];
 const reportPath = join(temp, 'report.json');
 const env = { ...process.env, DSH_HOME: join(temp, 'home'), DSH_PLUS_SMOKE_REPORT: reportPath };
 delete env.DSH_WEB_SEARCH_PROVIDER;
+let model;
 let host;
 let hostExited;
 let hostOutput = '';
+
+function startupUrl() {
+  return hostOutput.match(/^dsh web: (http:\/\/127\.0\.0\.1:\d+\S+)\s*$/m)?.[1];
+}
+
+function hostDiagnostics() {
+  return hostOutput.replace(/^dsh web: https?:\/\/.*$/gm, 'dsh web: [launch URL]');
+}
 
 async function run(command, args) {
   let output = '';
@@ -69,10 +79,31 @@ try {
     '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dshplus/bundle',
   ]);
 
+  model = await startFixtureModel();
   const patch = join(temp, 'probe.patch.yml');
   const probe = fileURLToPath(new URL('./smoke-probe.mjs', import.meta.url));
-  await writeFile(patch, `- insert:\n    - id: dshplus-install-probe\n      name: ${JSON.stringify(probe)}\n`);
-  console.log('Booting DSH and checking providers, RPC services, metadata, and browser modules.');
+  env.DSH_PLUS_SMOKE_KEY = 'local-smoke-model';
+  const providerConfig = { providers: {
+    [fixtureProvider]: {
+      api: 'anthropic-messages', baseURL: model.url, apiKeyEnv: 'DSH_PLUS_SMOKE_KEY',
+      models: [{ id: fixtureModel }],
+    },
+  } };
+  const coldStartPatch = await readFile(new URL('../packages/no-telemetry/cold-start.patch.yml', import.meta.url), 'utf8');
+  await writeFile(patch, [
+    coldStartPatch.trimEnd(),
+    '- id: llm-pi-ai',
+    `  config: ${JSON.stringify(providerConfig)}`,
+    '- id: agent-default-model',
+    `  config: ${JSON.stringify({ provider: fixtureProvider, model: fixtureModel })}`,
+    '- id: session-title-llm',
+    '  disabled: true',
+    '- insert:',
+    '    - id: dshplus-install-probe',
+    `      name: ${JSON.stringify(probe)}`,
+    '',
+  ].join('\n'));
+  console.log('Booting DSH with the local model fixture.');
   host = spawn(executable, [
     ...prefix, '--profile', 'smoke', '--patch', patch,
     '--host', '127.0.0.1', '--port', '0', '--no-open',
@@ -85,15 +116,21 @@ try {
   let report;
   for (let attempt = 0; attempt < 240; attempt++) {
     if (startupError) throw startupError;
-    try { report = JSON.parse(await readFile(reportPath, 'utf8')); break; }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (host.exitCode !== null) throw new Error(`DSH exited before the probe completed.\n${hostOutput}`);
+    if (!report) {
+      try { report = JSON.parse(await readFile(reportPath, 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    if (report?.error || (report && startupUrl())) break;
+    if (host.exitCode !== null) throw new Error(`DSH exited before the probe completed.\n${hostDiagnostics()}`);
     await delay(250);
   }
-  assert.ok(report, `DSH startup timed out.\n${hostOutput}`);
+  assert.ok(report, `DSH startup timed out.\n${hostDiagnostics()}`);
   assert.equal(report.error, undefined, report.error);
+  assert.ok(startupUrl(), `Browser launch URL missing.\n${hostDiagnostics()}`);
   console.log(JSON.stringify(report, null, 2));
-  console.log('Passed: 5-package workspace bundle, 4 independent active rows, telemetry disabled, native web-fetch-http intact, 3 loadable browser modules.');
+  console.log('Checking the installed plugins in Chromium.');
+  await verifyBrowser(startupUrl());
+  console.log('Passed: installed bundle, active host rows, and live browser interactions.');
 } finally {
   if (host && host.exitCode === null) {
     host.kill('SIGTERM');
@@ -101,5 +138,6 @@ try {
     await hostExited;
     clearTimeout(force);
   }
+  await model?.close();
   await rm(temp, { recursive: true, force: true });
 }

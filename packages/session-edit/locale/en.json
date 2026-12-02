@@ -40,6 +40,7 @@
   "error.host-error": "Host error",
   "error.closing": "Plugin is unloading",
   "error.unsupported-backend": "JSONL storage required",
+  "error.regeneration-archived": "Saved, but the session was archived before regeneration",
   "error.regeneration-failed": "Saved, but regeneration failed",
   "error.refresh-failed": "Updated, please reopen session"
 }

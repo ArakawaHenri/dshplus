@@ -6,9 +6,12 @@ function refuse(code, message) {
   throw new RemoteError(`session-delete/${code}`, message, {});
 }
 
-const LOG_FILE_PATTERN = /^session(?:\.v[1-9][0-9]*)?\.jsonl(?:\.zstd)?$/;
+const LOG_FILE_NAME = String.raw`session(?:\.v[1-9][0-9]*)?\.jsonl(?:\.zstd)?`;
+// Session Edit stages replacements next to the native log using randomUUID().
+const EDIT_STAGING_SUFFIX = String.raw`\.session-edit-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp`;
+const SESSION_ARTIFACT_PATTERN = new RegExp(`^${LOG_FILE_NAME}(?:${EDIT_STAGING_SUFFIX})?$`);
 
-function sessionPath(persistence, header) {
+function sessionPath(persistence, header, expected) {
   if (typeof persistence.locate !== 'function' || typeof persistence.root !== 'string' || !isAbsolute(persistence.root)) {
     refuse('unsupported-backend', 'Session storage must expose a local JSONL root and locate(header).');
   }
@@ -22,6 +25,9 @@ function sessionPath(persistence, header) {
   // filesystem access; the realpath comparison then rejects symlinked
   // directories that physically resolve outside the storage root.
   const path = resolve(location.path);
+  if (expected !== undefined && path !== expected) {
+    refuse('session-changed', 'The locked session path changed during deletion preparation.');
+  }
   const directory = dirname(path);
   const child = relative(resolve(persistence.root), directory);
   if (!child || child.startsWith('..') || realpathSync(directory) !== join(realpathSync(persistence.root), child)) {
@@ -40,16 +46,16 @@ function sessionPath(persistence, header) {
   return path;
 }
 
-function logFiles(path) {
+function sessionArtifacts(path) {
   const directory = dirname(path);
   const files = readdirSync(directory, { withFileTypes: true })
-    .filter(entry => LOG_FILE_PATTERN.test(entry.name))
+    .filter(entry => SESSION_ARTIFACT_PATTERN.test(entry.name))
     .map(entry => {
-      if (!entry.isFile()) refuse('unsafe-path', 'Session logs must be regular files.');
+      if (!entry.isFile()) refuse('unsafe-path', 'Session logs and edit temporary files must be regular files.');
       return join(directory, entry.name);
     });
   if (!files.includes(path)) refuse('session-unavailable', 'The current session log is missing.');
-  // Keep the current log until all historical generations have been removed.
+  // Keep the current log as a retry anchor until the other artifacts are gone.
   return files.sort((a, b) => Number(a === path) - Number(b === path));
 }
 
@@ -166,10 +172,8 @@ export async function deleteArchivedSession(ctx, id) {
     }
     if (handle) {
       checkArchived(registry, id);
-      if (persistence.locate(handle.header).path !== path) {
-        refuse('session-changed', 'The locked session path changed during deletion preparation.');
-      }
-      for (const file of logFiles(path)) unlinkSync(file);
+      sessionPath(persistence, handle.header, path);
+      for (const file of sessionArtifacts(path)) unlinkSync(file);
     }
     // Once native storage confirms absence, cleanup is safe to repeat even if
     // another window already removed the archive entry or its reply was lost.
@@ -177,6 +181,11 @@ export async function deleteArchivedSession(ctx, id) {
     // the ID. Our source tag distinguishes deletion from ordinary disposal.
     ctx.emit('api-session/removed', id, 'dshplus-session-delete');
     try {
+      // Retiring a Session emits session/disposed. The cache queues its final
+      // checkpoint before retirement resolves; delete through that same table
+      // so the checkpoint cannot land after this cleanup.
+      const cache = ctx.get?.('sessionProjectionCache');
+      if (cache) await cache.table.delete(id);
       for (const workspace of registry.list()) await workspace.detachSession(id);
       await registry.unarchiveSession(id);
     } catch (error) {

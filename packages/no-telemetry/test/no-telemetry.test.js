@@ -24,12 +24,27 @@ function createTrackedPlugin(label, events) {
   };
 }
 
-test('isTelemetryEntry matches all DSH telemetry row ids and package names', () => {
-  for (const id of TELEMETRY_ROW_IDS) {
-    assert.equal(isTelemetryEntry({ options: { id, name: 'custom-pkg' } }), true);
-  }
-  for (const pkg of TELEMETRY_PACKAGES) {
-    assert.equal(isTelemetryEntry({ options: { id: 'custom-row-id', name: pkg } }), true);
+const packageForRow = new Map(TELEMETRY_ROW_IDS.map((id, index) => [id, TELEMETRY_PACKAGES[index]]));
+
+async function createLoader(ctx) {
+  await ctx.plugin(Loader).await();
+  const loader = ctx.get('loader');
+  const tree = loader.root.tree;
+  const importPlugin = tree.import.bind(tree);
+  const aliases = new Map([...packageForRow].map(([id, pkg]) => [pkg, `cordis:${id}`]));
+  tree.import = (name, stack) => importPlugin(aliases.get(name) ?? name, stack);
+  return loader;
+}
+
+function telemetryRow(id, options = {}) {
+  return { id, name: packageForRow.get(id), ...options };
+}
+
+test('matches official telemetry packages including custom ids but not ids on their own', () => {
+  for (const [id, name] of packageForRow) {
+    assert.equal(isTelemetryEntry({ options: { id, name } }), true);
+    assert.equal(isTelemetryEntry({ options: { id, name: 'custom-pkg' } }), false);
+    assert.equal(isTelemetryEntry({ options: { id: 'custom-row-id', name } }), true);
   }
   assert.equal(isTelemetryEntry({ options: { id: 'web', name: '@deepseek-ai/dsh-web' } }), false);
   assert.equal(isTelemetryEntry({ options: { id: 'dshplus-native-search', name: '@dshplus/native-search' } }), false);
@@ -41,8 +56,7 @@ test('suppresses running telemetry entries without committing to disk and restor
   const events = [];
   const commits = [];
 
-  await ctx.plugin(Loader).await();
-  const loader = ctx.get('loader');
+  const loader = await createLoader(ctx);
   loader.commit = change => commits.push(change);
   loader.builtins['otel'] = createTrackedPlugin('otel', events);
   loader.builtins['session-telemetry-otel'] = createTrackedPlugin('session-telemetry-otel', events);
@@ -52,10 +66,10 @@ test('suppresses running telemetry entries without committing to disk and restor
   loader.builtins['no-telemetry'] = noTelemetryPlugin;
 
   await loader.root.update([
-    { id: 'otel', name: 'cordis:otel' },
-    { id: 'session-telemetry-otel', name: 'cordis:session-telemetry-otel' },
-    { id: 'product-analytics', name: 'cordis:product-analytics', disabled: true },
-    { id: 'session-log-deepseek', name: 'cordis:session-log-deepseek' },
+    telemetryRow('otel'),
+    telemetryRow('session-telemetry-otel'),
+    telemetryRow('product-analytics', { disabled: true }),
+    telemetryRow('session-log-deepseek'),
     { id: 'normal-plugin', name: 'cordis:normal-plugin' },
   ]);
   await loader.await();
@@ -103,14 +117,13 @@ test('restores the latest configured telemetry state after a reload', async t =>
   const ctx = new Context();
   t.after(() => ctx.fiber.dispose());
   const events = [];
-  await ctx.plugin(Loader).await();
-  const loader = ctx.get('loader');
+  const loader = await createLoader(ctx);
   loader.builtins.otel = createTrackedPlugin('otel', events);
   loader.builtins['session-telemetry-otel'] = createTrackedPlugin('session-telemetry-otel', events);
   loader.builtins['no-telemetry'] = noTelemetryPlugin;
 
-  const otel = { id: 'otel', name: 'cordis:otel' };
-  const sessions = { id: 'session-telemetry-otel', name: 'cordis:session-telemetry-otel' };
+  const otel = telemetryRow('otel');
+  const sessions = telemetryRow('session-telemetry-otel');
   const privacy = { id: 'dshplus-no-telemetry', name: 'cordis:no-telemetry' };
   await loader.root.update([otel, { ...sessions, disabled: true }]);
   await loader.root.create(privacy);
@@ -135,8 +148,7 @@ test('blocks newly loaded telemetry entries before their apply executes and surv
   const ctx = new Context();
   const events = [];
 
-  await ctx.plugin(Loader).await();
-  const loader = ctx.get('loader');
+  const loader = await createLoader(ctx);
   loader.builtins['no-telemetry'] = noTelemetryPlugin;
   loader.builtins['session-telemetry-otel'] = createTrackedPlugin('session-telemetry-otel', events);
   loader.builtins['plugin-package-inventory-deepseek'] = createTrackedPlugin('plugin-package-inventory-deepseek', events);
@@ -147,12 +159,11 @@ test('blocks newly loaded telemetry entries before their apply executes and surv
   ]);
   await loader.await();
 
-  // Simulate loading telemetry entries after dshplus-no-telemetry is already active
-  // (e.g., during initial boot race or app-boot config reconciliation).
+  // Later reconciliation can add official telemetry rows to a running profile.
   await loader.root.update([
     { id: 'dshplus-no-telemetry', name: 'cordis:no-telemetry' },
-    { id: 'session-telemetry-otel', name: 'cordis:session-telemetry-otel' },
-    { id: 'plugin-package-inventory-deepseek', name: 'cordis:plugin-package-inventory-deepseek' },
+    telemetryRow('session-telemetry-otel'),
+    telemetryRow('plugin-package-inventory-deepseek'),
     { id: 'normal-plugin', name: 'cordis:normal-plugin' },
   ]);
   ctx.emit('app-boot/config-reload');
@@ -168,4 +179,61 @@ test('blocks newly loaded telemetry entries before their apply executes and surv
   // Host shutdown must not resurrect telemetry entries.
   await ctx.fiber.dispose();
   assert.equal(events.includes('start:session-telemetry-otel'), false, 'host shutdown must not resurrect telemetry');
+});
+
+test('also stops telemetry that has already started in the same Loader update', async t => {
+  const ctx = new Context();
+  const events = [];
+  const loader = await createLoader(ctx);
+  t.after(() => ctx.fiber.dispose());
+  const started = Promise.withResolvers();
+  const tracked = createTrackedPlugin('otel', events);
+  loader.builtins.otel = { ...tracked, apply(pluginCtx) {
+    tracked.apply(pluginCtx);
+    started.resolve();
+  } };
+  const tree = loader.root.tree;
+  const importPlugin = tree.import.bind(tree);
+  tree.import = async (name, stack) => {
+    if (name === 'cordis:no-telemetry') await started.promise;
+    return importPlugin(name, stack);
+  };
+  loader.builtins['no-telemetry'] = noTelemetryPlugin;
+  await loader.root.update([
+    telemetryRow('otel'),
+    { id: 'dshplus-no-telemetry', name: 'cordis:no-telemetry' },
+  ]);
+  await loader.await();
+  assert.deepEqual(events, ['start:otel', 'stop:otel']);
+  assert.equal(loader.resolve('otel').disabled, true);
+});
+
+test('releases the override when a shared row id is changed to an ordinary package', async t => {
+  const ctx = new Context();
+  const events = [];
+  const loader = await createLoader(ctx);
+  t.after(() => ctx.fiber.dispose());
+  loader.builtins.otel = createTrackedPlugin('otel', events);
+  loader.builtins['ordinary-plugin'] = createTrackedPlugin('ordinary-plugin', events);
+  loader.builtins['no-telemetry'] = noTelemetryPlugin;
+  const privacy = { id: 'dshplus-no-telemetry', name: 'cordis:no-telemetry' };
+  const target = telemetryRow('otel', { id: 'custom-row' });
+  await loader.root.update([privacy]);
+  await loader.await();
+  await loader.root.update([privacy, target]);
+  await loader.await();
+  const entry = loader.resolve(target.id);
+  assert.equal(entry.disabled, true);
+
+  await loader.root.update([privacy, { id: target.id, name: 'cordis:ordinary-plugin' }]);
+  await loader.await();
+  assert.equal(loader.resolve(target.id), entry);
+  assert.equal(Object.hasOwn(entry, 'disabled'), false);
+  assert.equal(entry.disabled, false);
+  assert.equal(entry.fiber.state, FIBER_ACTIVE);
+  assert.deepEqual(events, ['start:ordinary-plugin']);
+
+  await loader.root.update([privacy]);
+  await loader.await();
+  assert.equal(Object.hasOwn(entry, 'disabled'), false);
 });

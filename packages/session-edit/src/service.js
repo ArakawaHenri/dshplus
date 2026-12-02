@@ -52,29 +52,19 @@ function inspectMessage(event, snapshot) {
   const supported = isSupportedContent(event.data);
   const hasAttachments =
     Array.isArray(event.data?.content) && event.data.content.some(isAttachmentBlock);
-  const editable =
-    supported &&
-    (Boolean(text.trim()) || hasAttachments) &&
-    text.length <= 131072 &&
-    snapshot.ordinary &&
-    !snapshot.archived;
+  let reason;
+  if (!snapshot.ordinary) reason = 'owned-session';
+  else if (snapshot.archived) reason = 'archived';
+  else if (!supported) reason = 'message-not-editable';
+  else if (!text.trim() && !hasAttachments) reason = 'empty-message';
+  else if (text.length > 131072) reason = 'message-too-large';
   return {
     eventSeq: event.seq,
     messageId: event.data.id,
     text,
     time: event.time,
-    editable,
-    ...(editable
-      ? {}
-      : {
-          reason: !snapshot.ordinary
-            ? 'owned-session'
-            : snapshot.archived
-              ? 'archived'
-              : !supported
-                ? 'message-not-editable'
-                : 'message-too-large',
-        }),
+    editable: reason === undefined,
+    ...(reason && { reason }),
   };
 }
 
@@ -153,10 +143,12 @@ export class SessionEditEngine {
         return { sourceSessionId: plan.sessionId };
       }
 
-      const rewritten = await this.host.rewrite(snapshot, plan, this.now());
+      const rewritten = await this.host.rewrite(snapshot, command, this.now());
       try {
+        // Republish the replaced history to all windows, even if archival
+        // must prevent the resolved agent from generating a new turn.
         const agent = await this.host.resolve(plan.sessionId);
-        this.host.continueFromHistory(agent, agent.session.seq - 1);
+        await this.host.regenerate(agent);
         await this.host.syncTitle?.(agent, rewritten?.editedSeq);
         await this.host.flush(agent);
       } catch (error) {

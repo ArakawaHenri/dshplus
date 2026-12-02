@@ -331,6 +331,53 @@ test('plans all logs before unlinking and refuses a linked log', async t => {
   assert.deepEqual(f.calls, ['open', 'close']);
 });
 
+test('deletes recognized edit staging logs while preserving unrelated files', async t => {
+  const f = createFixture(t, 'zstd');
+  const suffix = 'session-edit-f0c60e20-66c1-4d61-a7ca-3d0bb1e87496.tmp';
+  const staged = join(f.directory, `session.v4.jsonl.zstd.${suffix}`);
+  const historicalStaged = join(f.directory, `session.v3.jsonl.${suffix}`);
+  const unrelated = join(f.directory, 'session.v4.jsonl.zstd.session-edit-note.tmp');
+  const outside = join(f.root, `session.v4.jsonl.${suffix}`);
+  for (const file of [staged, historicalStaged, unrelated, outside]) writeFileSync(file, 'fixture');
+  assert.deepEqual(await f.remove(), { warnings: [] });
+  assert.deepEqual(readdirSync(f.directory).sort(), ['session.lock', 'session.v4.jsonl.zstd.session-edit-note.tmp']);
+  assert.equal(readFileSync(outside, 'utf8'), 'fixture');
+});
+
+test('refuses a staging symlink while keeping the current log as a retry anchor', async t => {
+  const f = createFixture(t);
+  const outside = join(f.root, 'important.txt');
+  const staging = `${f.current}.session-edit-f0c60e20-66c1-4d61-a7ca-3d0bb1e87496.tmp`;
+  writeFileSync(outside, 'keep');
+  symlinkSync(outside, staging);
+  await assertRefuses(f.remove, 'unsafe-path');
+  assert.ok(existsSync(f.current));
+  assert.equal(readFileSync(outside, 'utf8'), 'keep');
+  rmSync(staging);
+  assert.deepEqual(await f.remove(), { warnings: [] });
+});
+
+test('projection cache failure leaves metadata and can retry after the current log is gone', async t => {
+  const f = createFixture(t);
+  let attempts = 0;
+  f.ctx.get = name => {
+    if (name === 'sessionProjectionCache') return { table: { delete: async id => {
+      assert.equal(id, f.id);
+      if (++attempts === 1) throw new Error('fixture cache write failure');
+    } } };
+  };
+  await assert.rejects(f.remove(), error => {
+    assert.equal(error.code, 'session-delete/cleanup-failed');
+    assert.equal(error.details.reason, 'fixture cache write failure');
+    return true;
+  });
+  assert.equal(existsSync(f.current), false);
+  assert.deepEqual(f.ctx.workspaceRegistry.archivedSessionIds, [f.id]);
+  assert.deepEqual(await f.remove(), { warnings: [] });
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.ctx.workspaceRegistry.archivedSessionIds, []);
+});
+
 test('unlinking a hardlinked historical log preserves its other name', async t => {
   const f = createFixture(t);
   const outside = join(f.root, 'retained-copy.jsonl');

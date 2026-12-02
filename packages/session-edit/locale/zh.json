@@ -40,6 +40,7 @@
   "error.host-error": "执行失败",
   "error.closing": "插件正在卸载",
   "error.unsupported-backend": "仅支持 JSONL 存储",
+  "error.regeneration-archived": "已保存，但会话在重新生成前已归档",
   "error.regeneration-failed": "已保存，但未能重新生成",
   "error.refresh-failed": "已更新，请重新打开会话"
 }

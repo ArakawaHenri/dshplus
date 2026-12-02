@@ -23,13 +23,10 @@ export const TELEMETRY_PACKAGES = Object.freeze([
   '@deepseek-ai/dsh-plugin-package-inventory-deepseek',
 ]);
 
-const ROW_ID_SET = new Set(TELEMETRY_ROW_IDS);
 const PACKAGE_SET = new Set(TELEMETRY_PACKAGES);
 
 export function isTelemetryEntry(entry) {
-  const options = entry?.options;
-  if (!options || typeof options !== 'object') return false;
-  return ROW_ID_SET.has(options.id) || PACKAGE_SET.has(options.name);
+  return PACKAGE_SET.has(entry?.options?.name);
 }
 
 function isLiveEntry(entry) {
@@ -52,24 +49,49 @@ function entryForFiber(fiber) {
 export function apply(ctx) {
   const loader = ctx.get('loader');
   let active = true;
-  const suppressed = new Set();
+  const suppressed = new Map();
+
+  function releaseEntry(entry) {
+    const override = suppressed.get(entry);
+    if (!override) return false;
+    suppressed.delete(entry);
+    if (Object.getOwnPropertyDescriptor(entry, 'disabled')?.get !== override.get) return false;
+    if (override.original) Object.defineProperty(entry, 'disabled', override.original);
+    else delete entry.disabled;
+    return true;
+  }
 
   function suppressEntry(entry, incomingFiber) {
-    if (!active || !isTelemetryEntry(entry)) return;
+    if (!active) return;
+    if (!isTelemetryEntry(entry)) {
+      releaseEntry(entry);
+      return;
+    }
     const fiber = incomingFiber ?? entry.fiber;
     if (!suppressed.has(entry)) {
       if (entry.disabled && !fiber?.uid) return;
-      // Loader checks `disabled` when stopping a fiber. Keep the override on
-      // the live entry so config reloads and write-back keep the user's value.
-      Object.defineProperty(entry, 'disabled', { configurable: true, get: () => true });
-      suppressed.add(entry);
+      const original = Object.getOwnPropertyDescriptor(entry, 'disabled');
+      if (original?.configurable === false) return;
+      // Loader reuses an Entry by id and checks disabled before remounting it.
+      // Honor its configured state as soon as the row names another package.
+      const get = () => {
+        if (active && isTelemetryEntry(entry)) return true;
+        if (original) return original.get ? original.get.call(entry) : original.value;
+        return Reflect.get(Object.getPrototypeOf(entry), 'disabled', entry);
+      };
+      Object.defineProperty(entry, 'disabled', { configurable: true, get });
+      suppressed.set(entry, { original, get });
     }
     if (fiber?.uid) void fiber.dispose();
   }
 
+  function releaseStaleEntry(entry) {
+    if (!isLiveEntry(entry) || !isTelemetryEntry(entry)) releaseEntry(entry);
+  }
+
   function sweep() {
     if (!active) return;
-    if (!loader || typeof loader.entries !== 'function') return;
+    for (const entry of suppressed.keys()) releaseStaleEntry(entry);
     for (const entry of loader.entries()) suppressEntry(entry);
   }
 
@@ -82,29 +104,27 @@ export function apply(ctx) {
   });
 
   ctx.on('loader/entry-init', (entry) => {
-    if (!active) return;
-    queueMicrotask(() => suppressEntry(entry));
+    queueMicrotask(() => {
+      if (isLiveEntry(entry)) suppressEntry(entry);
+    });
   });
 
-  ctx.on('app-boot/config-reload', () => {
-    sweep();
-  });
+  ctx.on('loader/partial-dispose', releaseStaleEntry);
+  ctx.on('app-boot/config-reload', sweep);
 
   sweep();
   queueMicrotask(sweep);
 
   ctx.effect(() => async () => {
     active = false;
-    const hostActive = loader?.root?.ctx?.fiber?.state === FIBER_ACTIVE;
+    const hostActive = loader.root?.ctx?.fiber?.state === FIBER_ACTIVE;
     const restorations = [];
-    for (const entry of suppressed) {
-      delete entry.disabled;
-      if (!hostActive || !isLiveEntry(entry)) continue;
+    for (const entry of suppressed.keys()) {
+      if (!releaseEntry(entry) || !hostActive || !isLiveEntry(entry)) continue;
       if (entry.parent?.ctx?.fiber?.state !== FIBER_ACTIVE) continue;
       if (entry.parent?.tree?.ctx?.fiber?.uid === null) continue;
       if (!entry.disabled) restorations.push(entry.update({}));
     }
-    suppressed.clear();
     await Promise.all(restorations);
   }, 'dshplus-no-telemetry');
 }
