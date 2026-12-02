@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,8 @@ try {
       models: [{ id: fixtureModel }],
     },
   } };
+  const smokeDocumentsDir = join(temp, 'documents');
+  await mkdir(smokeDocumentsDir, { recursive: true });
   const coldStartPatch = await readFile(new URL('../packages/no-telemetry/cold-start.patch.yml', import.meta.url), 'utf8');
   await writeFile(patch, [
     coldStartPatch.trimEnd(),
@@ -98,6 +100,8 @@ try {
     `  config: ${JSON.stringify(providerConfig)}`,
     '- id: agent-default-model',
     `  config: ${JSON.stringify({ provider: fixtureProvider, model: fixtureModel })}`,
+    '- id: workspace-controller',
+    `  config: ${JSON.stringify({ documentsDirectory: smokeDocumentsDir })}`,
     '- id: session-title-llm',
     '  disabled: true',
     '- insert:',
