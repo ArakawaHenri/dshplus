@@ -222,6 +222,7 @@ function bootFixture() {
 
     const plugin = fixture.entry.factory(name => {
       if (name === 'react') return React;
+      if (name === 'react-dom') return window.ReactDOM;
       if (name === '@deepseek-ai/dsh-client-ui-primitives') return window.NativeUI;
       throw new Error(`Unexpected module: ${name}`);
     });
@@ -231,10 +232,42 @@ function bootFixture() {
       await Promise.resolve();
     }
 
+    fixture.chat = {
+      nodes: new Map([
+        ['u1', { key: 'u1', kind: 'user', data: { seq: 1 } }],
+        ['tp1', { key: 'tp1', kind: 'turn-process', data: { turn: 1 } }],
+        ['a1', {
+          key: 'a1',
+          kind: 'assistant-step',
+          data: { status: 'interrupted', blocks: [{ kind: 'text', text: 'Partial before stop' }] },
+        }],
+      ]),
+      timeline: {
+        turnOrder: [1],
+        turns: new Map([
+          [1, { turn: 1, status: 'closed', end: { data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } } }],
+        ]),
+      },
+      locations: {
+        getStep: (turn, step) => fixture.chatSteps?.get(`${turn}:${step}`) ?? [],
+        getTurn: turn => (fixture.chatTurns ?? new Map([[1, ['u1', 'tp1', 'a1']]])).get(turn) ?? [],
+      },
+    };
+    fixture.chatSteps = new Map();
+    fixture.chatTurns = new Map([[1, ['u1', 'tp1', 'a1']]]);
     const get = key => fixture.slots.get(key).component;
     const User = get('conversation.chat.node:user');
+    const TurnTail = get('conversation.chat.turnTail:dshplus-session-edit.resumed');
     const Primary = get('conversation.input.right:dshplus-session-edit.primary');
     const Overlay = get('shell.overlay:dshplus-session-edit.dialog');
+    const useChat = selector =>
+      React.useSyncExternalStore(
+        listener => {
+          fixture.listeners.add(listener);
+          return () => fixture.listeners.delete(listener);
+        },
+        () => selector(fixture.chat),
+      );
     const useSession = selector =>
       React.useSyncExternalStore(
         listener => {
@@ -303,6 +336,34 @@ function bootFixture() {
       return h(
         'main',
         null,
+        h('div', { 'data-chat-flow': '' },
+          h('div', { 'data-chat-flow-kind': 'turn-process', 'data-chat-turn': 1 },
+            h('div', { 'data-slot': 'conversation.chat.node' },
+              h('span', { role: 'status' }, 'Stopped'),
+              h('button', { type: 'button', 'data-turn-process': 1, disabled: true },
+                h('span', null, 'Stopped'),
+              ),
+            ),
+          ),
+          h('div', { 'data-chat-flow-kind': 'assistant-step', 'data-chat-node-key': 'a1', 'data-chat-group-part': 'response' },
+            h('div', { 'data-slot': 'conversation.chat.node' },
+              h('div', null,
+                h('div', null,
+                  h('p', null, 'Partial before stop'),
+                  h('span', { 'data-testid': 'assistant-stopped-chip' }, 'Stopped'),
+                ),
+              ),
+            ),
+          ),
+          fixture.extension && TurnTail && h('div', { 'data-chat-flow-kind': 'turn-tail', 'data-chat-turn': 1 },
+            h(TurnTail, {
+              sessionId: 'source',
+              turn: fixture.chat.timeline.turns.get(1),
+              useChat,
+              useSession,
+            }),
+          ),
+        ),
         fixture.extension && h(User, {
           sessionId: 'source',
           node: message,
@@ -349,6 +410,10 @@ function bootFixture() {
       fixture.composerBlock = blocked ? { reason: 'Model unavailable' } : undefined;
       for (const listener of fixture.listeners) listener();
       fixture.root.render(h(App));
+    };
+    fixture.setChat = next => {
+      fixture.chat = next(fixture.chat);
+      for (const listener of fixture.listeners) listener();
     };
     fixture.unload = async () => {
       fixture.extension = false;
@@ -432,12 +497,12 @@ async function fixture(t, options = {}) {
             : facts;
       }
       if (method === 'execute') {
+        if (state.executeGate) await state.executeGate.promise;
         if (state.rejectExecute) {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify({ ok: false, error: state.rejectExecute }));
           return;
         }
-        if (state.executeGate) await state.executeGate.promise;
         if (input.action === 'continue') {
           facts.status = 'running';
           value = { sourceSessionId: 'source' };
@@ -461,6 +526,11 @@ async function fixture(t, options = {}) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error' && !message.text().includes('unique "key" prop')) {
+      errors.push(message.text());
+    }
+  });
   t.after(async () => {
     state.executeGate?.resolve();
     await context.close();
@@ -600,9 +670,20 @@ test('browser: the native primary keeps text, attachment, stop and busy-queue be
   const { page, state } = await fixture(t);
   const resume = page.getByTestId('session-edit-resume');
   await resume.waitFor();
-  const original = await page.locator('[data-composer-card] button').last().elementHandle();
-  assert.equal(await original.isVisible(), true);
-  assert.equal(await original.isDisabled(), true);
+  const metrics = await page.evaluate(() => {
+    const marker = document.querySelector('[data-session-edit-marker]');
+    const resumeBtn = document.querySelector('[data-session-edit-primary]');
+    return {
+      markerRect: marker.getBoundingClientRect().toJSON(),
+      resumeRect: resumeBtn.getBoundingClientRect().toJSON(),
+    };
+  });
+  assert.equal(metrics.markerRect.width, 0);
+  assert.equal(metrics.markerRect.height, 0);
+  assert.ok(metrics.resumeRect.width > 0 && metrics.resumeRect.height > 0);
+  const original = await page.locator('[data-composer-card] button:not([data-session-edit-primary])').last().elementHandle();
+  assert.equal(await original.isVisible(), false);
+  assert.equal(await resume.getAttribute('class'), await original.getAttribute('class'));
   const draft = page.getByTestId('native-draft');
   await draft.fill('A normal message');
   await resume.waitFor({ state: 'detached' });
@@ -611,8 +692,10 @@ test('browser: the native primary keeps text, attachment, stop and busy-queue be
   assert.equal(await original.isDisabled(), false);
   await draft.fill('  ');
   await resume.waitFor();
+  assert.equal(await original.isVisible(), false);
   await page.evaluate(() => fixture.setInput({ draft: '', attachmentIds: ['image-1'] }));
   await resume.waitFor({ state: 'detached' });
+  assert.equal(await original.isVisible(), true);
   await original.click();
   await page.waitForFunction(() => fixture.session.running);
   assert.deepEqual(await page.evaluate(() => fixture.sent[0].attachments), ['image-1']);
@@ -622,6 +705,7 @@ test('browser: the native primary keeps text, attachment, stop and busy-queue be
   await original.click();
   assert.equal(await page.evaluate(() => fixture.stops), 1);
   await resume.waitFor();
+  assert.equal(await original.isVisible(), false);
   assert.equal(state.calls.filter(call => call.method === 'execute').length, 0);
 });
 
@@ -698,7 +782,8 @@ test('browser: blocked composers, claimed commands and pending queues keep their
 test('browser: unloading leaves the original button and native editor mounted', async t => {
   const { page } = await fixture(t);
   await page.getByTestId('session-edit-resume').waitFor();
-  const original = await page.locator('[data-composer-card] button').last().elementHandle();
+  const original = await page.locator('[data-composer-card] button:not([data-session-edit-primary])').last().elementHandle();
+  assert.equal(await original.isVisible(), false);
   const editor = await page.getByTestId('native-draft').elementHandle();
   await page.evaluate(() => fixture.unload());
   assert.equal(await original.isVisible(), true);
@@ -726,4 +811,119 @@ test('browser: a rewrite from another window reloads the existing conversation',
   assert.equal(await page.getByTestId('native-draft').textContent(), 'My unsent composer draft');
   assert.deepEqual(await page.evaluate(() => fixture.navigation), []);
   assert.ok(await page.evaluate(() => fixture.reloads.length > 0));
+});
+
+test('browser: stopped labels hide immediately on Continue, recover on error, and hide for tool-first continuations', async t => {
+  let resolveExecute;
+  const gate = {
+    promise: new Promise(resolve => { resolveExecute = resolve; }),
+    resolve: () => resolveExecute(),
+  };
+  const { page, state, facts } = await fixture(t, { executeGate: gate });
+  const stoppedHeader = page.locator('button[data-turn-process="1"]');
+  const stoppedChip = page.getByTestId('assistant-stopped-chip');
+  await stoppedHeader.waitFor({ state: 'visible' });
+  await stoppedChip.waitFor({ state: 'visible' });
+
+  await page.getByTestId('session-edit-resume').click();
+  await stoppedHeader.waitFor({ state: 'hidden' });
+  await stoppedChip.waitFor({ state: 'hidden' });
+
+  state.rejectExecute = { code: 'session-edit/host-error', message: 'Failed' };
+  gate.resolve();
+  await stoppedHeader.waitFor({ state: 'visible' });
+  await stoppedChip.waitFor({ state: 'visible' });
+
+  delete state.rejectExecute;
+  delete state.executeGate;
+  await page.getByTestId('session-edit-resume').click();
+  await stoppedHeader.waitFor({ state: 'hidden' });
+  await stoppedChip.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => fixture.session.running);
+
+  facts.status = 'idle';
+  await page.evaluate(() => {
+    fixture.setRunning(false);
+    fixture.setChat(chat => {
+      const nodes = new Map(chat.nodes);
+      nodes.set('tool2_1', { key: 'tool2_1', kind: 'tool-call', data: {} });
+      nodes.set('a2_2', { key: 'a2_2', kind: 'assistant-step', data: { status: 'settled', blocks: [{ kind: 'text', text: 'Continued' }] } });
+      const turns = new Map(chat.timeline.turns);
+      turns.set(2, { turn: 2, status: 'closed', end: { data: { reason: { kind: 'completed' } } } });
+      const steps = new Map([['2:1', ['tool2_1']], ['2:2', ['a2_2']]]);
+      const turnMap = new Map([...chat.locations.getTurn ? [[1, ['u1', 'tp1', 'a1']]] : [], [2, ['tool2_1', 'a2_2']]]);
+      return {
+        nodes,
+        timeline: { turnOrder: [1, 2], turns },
+        locations: {
+          getStep: (turn, step) => steps.get(`${turn}:${step}`) ?? [],
+          getTurn: turn => turnMap.get(turn) ?? [],
+        },
+      };
+    });
+  });
+  await stoppedHeader.waitFor({ state: 'hidden' });
+  await stoppedChip.waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => {
+    fixture.setChat(chat => {
+      const nodes = new Map(chat.nodes);
+      nodes.delete('tool2_1');
+      nodes.delete('a2_2');
+      nodes.set('u2', { key: 'u2', kind: 'user', data: {} });
+      const steps = new Map([['2:1', ['u2']]]);
+      const turnMap = new Map([[1, ['u1', 'tp1', 'a1']], [2, ['u2']]]);
+      return {
+        ...chat,
+        nodes,
+        locations: {
+          getStep: (turn, step) => steps.get(`${turn}:${step}`) ?? [],
+          getTurn: turn => turnMap.get(turn) ?? [],
+        },
+      };
+    });
+  });
+  await stoppedHeader.waitFor({ state: 'visible' });
+  await stoppedChip.waitFor({ state: 'visible' });
+
+  // An earlier settled stopped turn must neither steal focus nor clear resuming when a later stopped turn continues.
+  let resolveSecondGate;
+  const secondGate = {
+    promise: new Promise(resolve => { resolveSecondGate = resolve; }),
+    resolve: () => resolveSecondGate(),
+  };
+  facts.status = 'idle';
+  await page.evaluate(() => {
+    fixture.setRunning(false);
+    fixture.setChat(() => ({
+      nodes: new Map([
+        ['tp1', { key: 'tp1', kind: 'turn-process', data: { turn: 1 } }],
+        ['a1', { key: 'a1', kind: 'assistant-step', data: { status: 'interrupted', blocks: [{ kind: 'text', text: 'Stop 1' }] } }],
+        ['u2', { key: 'u2', kind: 'user', data: {} }],
+      ]),
+      timeline: {
+        turnOrder: [1, 2, 3],
+        turns: new Map([
+          [1, { turn: 1, status: 'closed', end: { seq: 10, data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } } }],
+          [2, { turn: 2, start: { seq: 11 }, status: 'closed', end: { seq: 20, data: { reason: { kind: 'completed' } } } }],
+          [3, { turn: 3, start: { seq: 21 }, status: 'closed', end: { seq: 30, data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } } }],
+        ]),
+      },
+      locations: {
+        getStep: (turn, step) => (turn === 2 && step === 1 ? ['u2'] : []),
+        getTurn: turn => (turn === 1 ? ['tp1', 'a1'] : turn === 2 ? ['u2'] : []),
+      },
+    }));
+  });
+  facts.status = 'idle';
+  await stoppedHeader.waitFor({ state: 'visible' });
+  await stoppedChip.waitFor({ state: 'visible' });
+  state.executeGate = secondGate;
+  await page.getByTestId('session-edit-resume').waitFor();
+  await page.getByTestId('session-edit-resume').click();
+  // Wait long enough for effects on Turn 1 to run; Turn 1 stays stopped cleanly without clearing resuming.
+  await page.waitForTimeout(80);
+  await stoppedHeader.waitFor({ state: 'visible' });
+  await stoppedChip.waitFor({ state: 'visible' });
+  secondGate.resolve();
 });

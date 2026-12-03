@@ -126,7 +126,7 @@
     let revision = 0;
     let sequence = 0;
     let panelEpoch = 0;
-    let snapshot = { revision, panel: null, sessions: {}, notice: null };
+    let snapshot = { revision, panel: null, sessions: {}, notice: null, resuming: {} };
     function publish(patch) {
       if (disposed) return;
       snapshot = { ...snapshot, ...patch, revision: ++revision };
@@ -223,7 +223,7 @@
       }
     }
     const MAX_CACHED_SESSIONS = 32;
-    function setSessionEntry(sessionId, entry) {
+    function setSessionEntry(sessionId, entry, extra = {}) {
       const next = { ...snapshot.sessions, [sessionId]: entry };
       const keys = Object.keys(next);
       if (keys.length > MAX_CACHED_SESSIONS) {
@@ -234,7 +234,7 @@
           }
         }
       }
-      publish({ sessions: next });
+      publish({ sessions: next, ...extra });
     }
     async function loadSession(sessionId, force = false) {
       if (disposed) return;
@@ -246,7 +246,13 @@
         try {
           const value = await call("inspect", { sessionId });
           if (!disposed && snapshot.sessions[sessionId]?.loadId === loadId) {
-            setSessionEntry(sessionId, { value, loading: false, loadId });
+            const resumingSeq = snapshot.resuming[sessionId];
+            const nextResuming = resumingSeq !== void 0 && value.status !== "running" && (typeof resumingSeq === "number" && value.headSeq > resumingSeq || !value.continuation?.available) ? withoutKey(snapshot.resuming, sessionId) : snapshot.resuming;
+            setSessionEntry(
+              sessionId,
+              { value, loading: false, loadId },
+              nextResuming === snapshot.resuming ? {} : { resuming: nextResuming }
+            );
           }
           return value;
         } catch (error) {
@@ -368,6 +374,23 @@
         }
       });
     }
+    function withoutKey(object, key) {
+      if (!Object.hasOwn(object, key)) return object;
+      const next = { ...object };
+      delete next[key];
+      return next;
+    }
+    function setResuming(sessionId, headSeq) {
+      if (!sessionId) return;
+      if (headSeq === false || headSeq === void 0 || headSeq === null) {
+        const next = withoutKey(snapshot.resuming, sessionId);
+        if (next !== snapshot.resuming) publish({ resuming: next });
+        return;
+      }
+      const token = Number.isSafeInteger(headSeq) ? headSeq : true;
+      if (snapshot.resuming[sessionId] === token) return;
+      publish({ resuming: { ...snapshot.resuming, [sessionId]: token } });
+    }
     function continueSession(sessionId) {
       return oneShot(actionKey(sessionId, "continue"), async () => {
         publish({ notice: null });
@@ -381,6 +404,7 @@
               message: "Continuation unavailable"
             };
           }
+          setResuming(sessionId, facts.headSeq);
           await call("execute", {
             sessionId,
             action: "continue"
@@ -389,6 +413,7 @@
           await loadSession(sessionId, true).catch(() => {
           });
         } catch (error) {
+          setResuming(sessionId, false);
           publish({ notice: errorOf(error) });
         }
       });
@@ -410,6 +435,7 @@
         publish({ notice: { ...errorOf(error), code: "session-edit/refresh-failed", sessionId, historyUpdated: true } });
       },
       close,
+      clearResuming: (sessionId) => setResuming(sessionId, false),
       isBusy: (sessionId, action, target) => inFlight.has(actionKey(sessionId, action, target)),
       clearNotice() {
         publish({ notice: null });
@@ -470,37 +496,158 @@
   }
 
   // packages/session-edit/src/client/resumed-turn.js
-  function stoppedLabelStyles(snapshot, turn) {
+  var ADMITTED_WORK_KINDS = /* @__PURE__ */ new Set([
+    "assistant-step",
+    "tool-call",
+    "model-retry",
+    "turn-max-tokens",
+    "compaction"
+  ]);
+  function escapeCssIdent(value) {
+    if (typeof globalThis.CSS?.escape === "function") return globalThis.CSS.escape(value);
+    return String(value).replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`);
+  }
+  function isNewInput(node) {
+    if (node.kind === "turn-trigger") {
+      return node.data.source?.kind !== "retry" || node.data.content?.length !== 0;
+    }
+    return node.kind === "user" || node.kind === "steering";
+  }
+  function hasVisibleBlock(block) {
+    if (block.kind === "tool-call") return false;
+    if (block.kind === "text" || block.kind === "reasoning") return block.text.trim() !== "";
+    return true;
+  }
+  function subsequentTurns(snapshot, turn) {
+    const turns = snapshot.timeline?.turns;
+    const order = snapshot.timeline?.turnOrder;
+    if (Array.isArray(order) && turns) {
+      const index = order.indexOf(turn);
+      if (index >= 0) {
+        return order.slice(index + 1).map((number) => [number, turns.get(number)]).filter(([, value]) => Boolean(value));
+      }
+    }
+    const following = [];
+    if (turns) {
+      for (let candidate = turn + 1; ; candidate++) {
+        const value = turns.get(candidate);
+        if (!value) break;
+        following.push([candidate, value]);
+      }
+      return following;
+    }
+    if (snapshot.locations.getTurn(turn + 1).length > 0 || snapshot.locations.getStep(turn + 1, 1).length > 0) {
+      following.push([turn + 1, { status: "closed" }]);
+    }
+    return following;
+  }
+  function isTurnResumed(snapshot, turn, { continuing = false } = {}) {
     const nodes = (keys) => keys.map((key) => snapshot.nodes.get(key)).filter(Boolean);
-    const next = nodes(snapshot.locations.getStep(turn + 1, 1));
-    if (!next.some((node) => node.kind === "assistant-step")) return "";
-    const hasNewInput = next.some(({ kind, data }) => {
-      if (kind === "turn-trigger") return data.source?.kind !== "retry" || data.content?.length !== 0;
-      return kind === "user" || kind === "steering";
-    });
-    if (hasNewInput) return "";
+    const following = subsequentTurns(snapshot, turn);
+    if (following.length === 0) return Boolean(continuing);
+    for (const [number, nextTurn] of following) {
+      const step1 = nodes(snapshot.locations.getStep(number, 1));
+      if (step1.some(isNewInput)) return false;
+      const turnNodes = nodes(snapshot.locations.getTurn(number));
+      if (turnNodes.some((node) => ADMITTED_WORK_KINDS.has(node.kind))) return true;
+      if (nextTurn.status === "open") return Boolean(continuing);
+      const endKind = nextTurn.end?.data?.reason?.kind;
+      if (endKind === "aborted" || endKind === "interrupted") return true;
+    }
+    return false;
+  }
+  function stoppedLabelStyles(snapshot, turn, options) {
+    if (!isTurnResumed(snapshot, turn, options)) return "";
+    const nodes = (keys) => keys.map((key) => snapshot.nodes.get(key)).filter(Boolean);
     const scope = `[data-chat-flow]:not([data-step-process-content]):has([data-dshplus-resumed-turn="${turn}"])`;
     const seat = '> [data-slot="conversation.chat.node"]';
-    const summary = `${scope} [data-chat-flow-kind="turn-process"][data-chat-turn="${turn}"] ${seat}`;
-    const labels = [`${summary} > span[role="status"]`, `${summary} > button[data-turn-process]:disabled`];
+    const summaryItem = `${scope} [data-chat-flow-kind="turn-process"][data-chat-turn="${turn}"]`;
+    const summary = `${summaryItem} ${seat}`;
+    const labels = [
+      `${summaryItem}:has(${seat} > button[data-turn-process]:disabled)`,
+      `${summary} > span[role="status"]`,
+      `${summary} > button[data-turn-process]:disabled`
+    ];
     for (const node of nodes(snapshot.locations.getTurn(turn))) {
       if (node.kind !== "assistant-step" || node.data.status !== "interrupted") continue;
-      const reply = `${scope} [data-chat-flow-kind="assistant-step"][data-chat-node-key=${CSS.escape(node.key)}]`;
-      const hasResponse = node.data.blocks.some((block) => block.kind !== "reasoning" && block.kind !== "tool-call");
+      const reply = `${scope} [data-chat-flow-kind="assistant-step"][data-chat-node-key=${escapeCssIdent(node.key)}]`;
+      const blocks = node.data.blocks || [];
+      const hasResponse = blocks.some((block) => block.kind !== "reasoning" && block.kind !== "tool-call");
       const part = hasResponse ? ':not([data-chat-group-part="reasoning"])' : "";
-      labels.push(`${reply}${part} ${seat} > div > div > span:last-child`);
+      const hasBodyContent = blocks.some(hasVisibleBlock);
+      labels.push(hasBodyContent ? `${reply}${part} ${seat} > div > div > span:last-child` : `${reply}${part}`);
     }
     return `${labels.join(",\n")} { display: none; }`;
   }
-  function createResumedTurnTail(React) {
-    function ResumedTurnStyles({ turn, useChat }) {
-      const css = useChat((snapshot) => stoppedLabelStyles(snapshot, turn));
+  function createResumedTurnTail(React, { controller, useState } = {}) {
+    const emptySession = { running: false, removed: false, pendingSubmissions: [] };
+    function ResumedTurnStyles({ turn, endSeq, sessionId, useChat, useSession }) {
+      const hasSessionHook = typeof useSession === "function";
+      const session = hasSessionHook ? useSession((state) => state) : emptySession;
+      const running = Boolean(session?.running);
+      const removed = Boolean(session?.removed);
+      const pendingTranscript = Boolean(
+        session?.pendingSubmissions?.some((item) => item.placement === "transcript" || item.placement === "steering")
+      );
+      const resumingHeadSeq = useState ? useState((state) => state.resuming?.[sessionId] ?? null) : null;
+      const busy = controller ? controller.isBusy(sessionId, "continue") : false;
+      const sawRunning = React.useRef(false);
+      const sawTail = React.useRef(false);
+      const activeSeqMatch = resumingHeadSeq === true || typeof resumingHeadSeq === "number" && (endSeq === void 0 || endSeq <= resumingHeadSeq);
+      const tailFlags = useChat((snapshot) => {
+        const turns = snapshot.timeline?.turns;
+        const next = turns?.get(turn + 1);
+        const order = snapshot.timeline?.turnOrder;
+        const latestTurnNumber = Array.isArray(order) && order.length > 0 ? order.at(-1) : void 0;
+        const latest = latestTurnNumber === void 0 ? void 0 : turns?.get(latestTurnNumber);
+        const isTailOrOpenNext2 = next === void 0 || next.status === "open";
+        const nextClosed2 = next !== void 0 && next.status === "closed";
+        const resumedTurnClosed2 = typeof resumingHeadSeq === "number" && latest !== void 0 && latest.status === "closed" && typeof latest.start?.seq === "number" && latest.start.seq > resumingHeadSeq;
+        return (isTailOrOpenNext2 ? 1 : 0) | (nextClosed2 ? 2 : 0) | (resumedTurnClosed2 ? 4 : 0);
+      });
+      const isTailOrOpenNext = (tailFlags & 1) !== 0;
+      const nextClosed = (tailFlags & 2) !== 0;
+      const resumedTurnClosed = (tailFlags & 4) !== 0;
+      React.useEffect(() => {
+        if (!controller || !sessionId || resumingHeadSeq === null) {
+          sawRunning.current = false;
+          sawTail.current = false;
+          return;
+        }
+        if (running) sawRunning.current = true;
+        if (activeSeqMatch && isTailOrOpenNext) sawTail.current = true;
+        const tailSettled = resumedTurnClosed || sawTail.current && (sawRunning.current || nextClosed);
+        if (removed || pendingTranscript || !busy && !running && tailSettled) {
+          sawRunning.current = false;
+          sawTail.current = false;
+          controller.clearResuming(sessionId);
+        }
+      }, [
+        sessionId,
+        resumingHeadSeq,
+        activeSeqMatch,
+        running,
+        removed,
+        pendingTranscript,
+        busy,
+        isTailOrOpenNext,
+        nextClosed,
+        resumedTurnClosed
+      ]);
+      const continuing = Boolean(activeSeqMatch && !pendingTranscript);
+      const css = useChat((snapshot) => stoppedLabelStyles(snapshot, turn, { continuing }));
       return css ? React.createElement("style", { "data-dshplus-resumed-turn": turn }, css) : null;
     }
-    return function ResumedTurnTail({ turn, useChat }) {
+    return function ResumedTurnTail({ turn, sessionId, useChat, useSession }) {
       const reason = turn?.end?.data.reason;
       if (reason?.kind !== "aborted" || reason.reason?.kind !== "user") return null;
-      return React.createElement(ResumedTurnStyles, { turn: turn.turn, useChat });
+      return React.createElement(ResumedTurnStyles, {
+        turn: turn.turn,
+        endSeq: turn.end?.seq,
+        sessionId,
+        useChat,
+        useSession
+      });
     };
   }
 
@@ -603,7 +750,7 @@
   };
 
   // packages/session-edit/src/client/styles.css
-  var styles_default = ".dsh-se-row {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  min-width: 0;\n}\n\n.dsh-se-row-actions,\n.dsh-se-editor-actions {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.dsh-se-row-actions {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n\n.dsh-se-row-actions time { margin-right: 6px; }\n\n.dsh-se-action {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dsh-se-action:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dsh-se-action:disabled,\n.dsh-se-action[aria-disabled='true'] { opacity: .4; cursor: default; }\n\n.dsh-se-row > .dsh-se-row-actions { opacity: 0; }\n.dsh-se-row:hover > .dsh-se-row-actions,\n.dsh-se-row:focus-within > .dsh-se-row-actions { opacity: 1; }\n\n.dsh-se-editor { width: 100%; min-width: 0; }\n.dsh-se-editor-field { display: flex; border: 0; padding: 0; margin: 0; min-width: 0; }\n.dsh-se-editor-input {\n  width: 100%;\n  min-height: 72px;\n  max-height: 320px;\n  padding: 10px 12px;\n  font-family: var(--dsw-font-family);\n  font-size: var(--dsh-content-font-size, 14px);\n  line-height: calc(24px + var(--dsh-content-font-delta, 0px));\n}\n.dsh-se-editor-actions { gap: 8px; margin-top: 8px; }\n\n.dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }\n.dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }\n\n.dsh-se-continue {\n  display: grid;\n  place-items: center;\n  width: 34px;\n  height: 34px;\n  border: 0;\n  border-radius: 999px;\n  background: var(--dsw-alias-button-info-fill);\n  color: var(--dsw-alias-label-primary-foreground);\n  cursor: pointer;\n}\n.dsh-se-continue:disabled { opacity: .4; cursor: default; }\n\n@media (hover: none), (max-width: 720px) {\n  .dsh-se-row > .dsh-se-row-actions { opacity: 1; }\n}\n@media (pointer: coarse) {\n  .dsh-se-action { min-width: 36px; min-height: 36px; }\n}\n";
+  var styles_default = ".dsh-se-row {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  min-width: 0;\n}\n\n.dsh-se-row-actions,\n.dsh-se-editor-actions {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.dsh-se-row-actions {\n  color: var(--dsw-alias-label-tertiary);\n  font-size: 12px;\n}\n\n.dsh-se-row-actions time { margin-right: 6px; }\n\n.dsh-se-action {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dsh-se-action:hover:not(:disabled) {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dsh-se-action:disabled,\n.dsh-se-action[aria-disabled='true'] { opacity: .4; cursor: default; }\n\n.dsh-se-row > .dsh-se-row-actions { opacity: 0; }\n.dsh-se-row:hover > .dsh-se-row-actions,\n.dsh-se-row:focus-within > .dsh-se-row-actions { opacity: 1; }\n\n.dsh-se-editor { width: 100%; min-width: 0; }\n.dsh-se-editor-field { display: flex; border: 0; padding: 0; margin: 0; min-width: 0; }\n.dsh-se-editor-input {\n  width: 100%;\n  min-height: 72px;\n  max-height: 320px;\n  padding: 10px 12px;\n  font-family: var(--dsw-font-family);\n  font-size: var(--dsh-content-font-size, 14px);\n  line-height: calc(24px + var(--dsh-content-font-delta, 0px));\n}\n.dsh-se-editor-actions { gap: 8px; margin-top: 8px; }\n\n.dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }\n.dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }\n\n[data-composer-card] :has(> div:not([hidden]) [data-session-edit-marker]):has(> [data-session-edit-primary]) > button[disabled]:not([data-session-edit-primary]) {\n  display: none;\n}\n[data-composer-card] :has(> div[hidden] [data-session-edit-marker]) > [data-session-edit-primary] {\n  display: none;\n}\n\n.dsh-se-continue-icon {\n  transform: scale(1.5);\n}\n\n.dsh-se-continue {\n  display: grid;\n  place-items: center;\n  flex: none;\n  width: 34px;\n  height: 34px;\n  border: 0;\n  border-radius: 999px;\n  background: var(--dsw-alias-button-info-fill);\n  color: var(--dsw-alias-label-on-color, var(--dsw-alias-label-primary-foreground));\n  cursor: pointer;\n  transform: translateY(-2px);\n}\n.dsh-se-continue:disabled { opacity: .4; cursor: default; }\n\n@media (hover: none), (max-width: 720px) {\n  .dsh-se-row > .dsh-se-row-actions { opacity: 1; }\n}\n@media (pointer: coarse) {\n  .dsh-se-action { min-width: 36px; min-height: 36px; }\n}\n";
 
   // packages/session-edit/src/client/mount.js
   var stripMeta = ({ meta: _meta, ...rest }) => rest;
@@ -636,7 +783,7 @@
     const date = new Date(time);
     return date.toDateString() === (/* @__PURE__ */ new Date()).toDateString() ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   }
-  function mountSessionEdit(ctx, React, ui) {
+  function mountSessionEdit(ctx, React, ui, createPortal) {
     const h = React.createElement;
     const {
       Button,
@@ -852,6 +999,8 @@
       const blocked = React.useSyncExternalStore(block.subscribe, block.getSnapshot) !== void 0;
       const entry = useState((s) => s.sessions[props.sessionId]);
       const busy = useState(() => controller.isBusy(props.sessionId, "continue"));
+      const marker = React.useRef(null);
+      const [seat, setSeat] = React.useState(void 0);
       React.useEffect(() => {
         if (allowed && props.sessionId && !running && openState === "open") {
           void controller.loadSession(props.sessionId, true).catch(() => {
@@ -859,19 +1008,50 @@
         }
       }, [props.sessionId, allowed, running, openState]);
       const facts = entry?.value;
-      if (nativeContinue != null || !allowed || !promptAllowed || blocked || queued || unavailable || running || openState !== "open" || input?.phase !== "plain" || input.draft.trim() || input.attachmentIds.length > 0 || input.queue.length > 0 || !facts?.ordinary || facts.archived || facts.status === "running" || !facts.continuation.available) return null;
-      return h(
+      const show = nativeContinue == null && allowed && promptAllowed && !blocked && !queued && !unavailable && !running && openState === "open" && input?.phase === "plain" && !input.draft.trim() && input.attachmentIds.length === 0 && input.queue.length === 0 && Boolean(facts?.ordinary && !facts.archived && facts.status !== "running" && facts.continuation.available);
+      React.useLayoutEffect(() => {
+        const node = marker.current;
+        if (!node || typeof createPortal !== "function") {
+          setSeat(null);
+          return;
+        }
+        const card = node.closest("[data-composer-card]");
+        const slot = node.closest('[data-slot="conversation.input.right"]');
+        const controls = slot ? slot.parentElement : node.parentElement;
+        const container = controls?.parentElement;
+        if (!card || !controls || !container || controls === card || container === card || !card.contains(container)) {
+          setSeat(null);
+          return;
+        }
+        const nativeButton = [...container.children].find(
+          (child) => child.tagName === "BUTTON" && !child.hasAttribute("data-session-edit-primary")
+        );
+        if (!nativeButton) {
+          if (!seat) setSeat(null);
+          return;
+        }
+        const buttonClass = nativeButton.className || "";
+        setSeat((prev) => prev?.container === container && prev?.buttonClass === buttonClass ? prev : { container, buttonClass });
+      }, [props.sessionId, show]);
+      const button = show ? h(
         Tooltip,
         { label: t("confirmContinue"), side: "top", portal: true },
         h("button", {
           type: "button",
-          className: "dsh-se-continue",
+          className: seat?.buttonClass || "dsh-se-continue",
           "aria-label": t("confirmContinue"),
+          "data-session-edit-primary": "",
           "data-testid": "session-edit-resume",
           disabled: busy || entry?.loading,
           onMouseDown: (event) => event.preventDefault(),
           onClick: () => void controller.continueSession(props.sessionId)
-        }, h(PlayIcon, { size: 20 }))
+        }, h(PlayIcon, { size: 16, className: "dsh-se-continue-icon" }))
+      ) : null;
+      return h(
+        React.Fragment,
+        null,
+        h("span", { ref: marker, hidden: true, "data-session-edit-marker": "" }),
+        button && seat?.container && seat.container.isConnected ? createPortal(button, seat.container) : seat === null ? button : null
       );
     }
     function Overlay() {
@@ -899,7 +1079,7 @@
     register("shell.overlay", { id: "dshplus-session-edit.dialog", order: 120 }, Overlay);
     register("conversation.chat.node", { key: "user", priority: -100 }, UserMessage);
     register("conversation.chat.node", { key: "steering", priority: -100 }, UserMessage);
-    register("conversation.chat.turnTail", { id: "dshplus-session-edit.resumed" }, createResumedTurnTail(React));
+    register("conversation.chat.turnTail", { id: "dshplus-session-edit.resumed" }, createResumedTurnTail(React, { controller, useState }));
     ctx.inject(["conversation", "slots"], ({ conversation, slots }) => {
       const blocks = conversation.blocks;
       if (typeof blocks?.storeFor !== "function") return;
@@ -913,6 +1093,7 @@
     id: "@dshplus/session-edit",
     factory(require2) {
       const React = require2("react");
+      const { createPortal } = require2("react-dom");
       const ui = require2("@deepseek-ai/dsh-client-ui-primitives");
       return {
         inject: ["remote"],
@@ -920,7 +1101,7 @@
           await ctx.remote.$mount(remoteContribution());
           ctx.inject(
             ["slots", "locale", "remote", "remote.sessionEdit", "sessions", "uiWorkspace"],
-            (uiCtx) => mountSessionEdit(uiCtx, React, ui)
+            (uiCtx) => mountSessionEdit(uiCtx, React, ui, createPortal)
           );
         }
       };

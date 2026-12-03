@@ -64,16 +64,29 @@
 .dsh-se-error { color: var(--dsw-alias-state-error-primary); margin: 0 0 8px; font-size: 13px; }
 .dsh-se-muted { color: var(--dsw-alias-label-secondary); margin: 0; font-size: 13px; }
 
+[data-composer-card] :has(> div:not([hidden]) [data-session-edit-marker]):has(> [data-session-edit-primary]) > button[disabled]:not([data-session-edit-primary]) {
+  display: none;
+}
+[data-composer-card] :has(> div[hidden] [data-session-edit-marker]) > [data-session-edit-primary] {
+  display: none;
+}
+
+.dsh-se-continue-icon {
+  transform: scale(1.5);
+}
+
 .dsh-se-continue {
   display: grid;
   place-items: center;
+  flex: none;
   width: 34px;
   height: 34px;
   border: 0;
   border-radius: 999px;
   background: var(--dsw-alias-button-info-fill);
-  color: var(--dsw-alias-label-primary-foreground);
+  color: var(--dsw-alias-label-on-color, var(--dsw-alias-label-primary-foreground));
   cursor: pointer;
+  transform: translateY(-2px);
 }
 .dsh-se-continue:disabled { opacity: .4; cursor: default; }
 

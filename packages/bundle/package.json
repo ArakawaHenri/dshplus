@@ -1,6 +1,6 @@
 {
   "name": "@dshplus/bundle",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publishConfig": {
     "access": "public"
   },
@@ -48,10 +48,10 @@
     }
   },
   "dependencies": {
-    "@dshplus/native-search": "^0.1.1",
-    "@dshplus/session-edit": "^0.1.1",
-    "@dshplus/session-delete": "^0.1.1",
-    "@dshplus/no-telemetry": "^0.1.1"
+    "@dshplus/native-search": "^0.1.2",
+    "@dshplus/session-edit": "^0.1.2",
+    "@dshplus/session-delete": "^0.1.2",
+    "@dshplus/no-telemetry": "^0.1.2"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-web": ">=0.2.2-rc.5"

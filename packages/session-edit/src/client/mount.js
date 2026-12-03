@@ -41,7 +41,7 @@ function clock(time) {
     : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-export function mountSessionEdit(ctx, React, ui) {
+export function mountSessionEdit(ctx, React, ui, createPortal) {
   const h = React.createElement;
   const {
     Button, InlineEditor, Toast, Tooltip, writeClipboard,
@@ -226,6 +226,8 @@ export function mountSessionEdit(ctx, React, ui) {
     const blocked = React.useSyncExternalStore(block.subscribe, block.getSnapshot) !== undefined;
     const entry = useState(s => s.sessions[props.sessionId]);
     const busy = useState(() => controller.isBusy(props.sessionId, 'continue'));
+    const marker = React.useRef(null);
+    const [seat, setSeat] = React.useState(undefined);
     React.useEffect(() => {
       if (allowed && props.sessionId && !running && openState === 'open') {
         void controller.loadSession(props.sessionId, true).catch(() => {});
@@ -234,19 +236,58 @@ export function mountSessionEdit(ctx, React, ui) {
     const facts = entry?.value;
     // Stock DSH offers Continue for this projected failure even when our own
     // continuation policy would also accept it. A null projection is idle.
-    if (nativeContinue != null || !allowed || !promptAllowed || blocked || queued || unavailable || running ||
-        openState !== 'open' || input?.phase !== 'plain' || input.draft.trim() ||
-        input.attachmentIds.length > 0 || input.queue.length > 0 ||
-        !facts?.ordinary || facts.archived || facts.status === 'running' || !facts.continuation.available) return null;
+    const show = nativeContinue == null && allowed && promptAllowed && !blocked && !queued &&
+      !unavailable && !running && openState === 'open' && input?.phase === 'plain' &&
+      !input.draft.trim() && input.attachmentIds.length === 0 && input.queue.length === 0 &&
+      Boolean(facts?.ordinary && !facts.archived && facts.status !== 'running' && facts.continuation.available);
 
-    return h(Tooltip, { label: t('confirmContinue'), side: 'top', portal: true },
-      h('button', {
-        type: 'button', className: 'dsh-se-continue',
-        'aria-label': t('confirmContinue'), 'data-testid': 'session-edit-resume',
-        disabled: busy || entry?.loading,
-        onMouseDown: event => event.preventDefault(),
-        onClick: () => void controller.continueSession(props.sessionId),
-      }, h(PlayIcon, { size: 20 })),
+    React.useLayoutEffect(() => {
+      const node = marker.current;
+      if (!node || typeof createPortal !== 'function') {
+        setSeat(null);
+        return;
+      }
+      const card = node.closest('[data-composer-card]');
+      const slot = node.closest('[data-slot="conversation.input.right"]');
+      const controls = slot ? slot.parentElement : node.parentElement;
+      const container = controls?.parentElement;
+      if (!card || !controls || !container || controls === card || container === card || !card.contains(container)) {
+        setSeat(null);
+        return;
+      }
+      const nativeButton = [...container.children].find(
+        child => child.tagName === 'BUTTON' && !child.hasAttribute('data-session-edit-primary'),
+      );
+      if (!nativeButton) {
+        if (!seat) setSeat(null);
+        return;
+      }
+      const buttonClass = nativeButton.className || '';
+      setSeat(prev => (prev?.container === container && prev?.buttonClass === buttonClass ? prev : { container, buttonClass }));
+    }, [props.sessionId, show]);
+
+    const button = show
+      ? h(Tooltip, { label: t('confirmContinue'), side: 'top', portal: true },
+          h('button', {
+            type: 'button',
+            className: seat?.buttonClass || 'dsh-se-continue',
+            'aria-label': t('confirmContinue'),
+            'data-session-edit-primary': '',
+            'data-testid': 'session-edit-resume',
+            disabled: busy || entry?.loading,
+            onMouseDown: event => event.preventDefault(),
+            onClick: () => void controller.continueSession(props.sessionId),
+          }, h(PlayIcon, { size: 16, className: 'dsh-se-continue-icon' })),
+        )
+      : null;
+
+    return h(
+      React.Fragment,
+      null,
+      h('span', { ref: marker, hidden: true, 'data-session-edit-marker': '' }),
+      button && seat?.container && seat.container.isConnected
+        ? createPortal(button, seat.container)
+        : seat === null ? button : null,
     );
   }
 
@@ -270,7 +311,7 @@ export function mountSessionEdit(ctx, React, ui) {
   register('shell.overlay', { id: 'dshplus-session-edit.dialog', order: 120 }, Overlay);
   register('conversation.chat.node', { key: 'user', priority: -100 }, UserMessage);
   register('conversation.chat.node', { key: 'steering', priority: -100 }, UserMessage);
-  register('conversation.chat.turnTail', { id: 'dshplus-session-edit.resumed' }, createResumedTurnTail(React));
+  register('conversation.chat.turnTail', { id: 'dshplus-session-edit.resumed' }, createResumedTurnTail(React, { controller, useState }));
   ctx.inject(['conversation', 'slots'], ({ conversation, slots }) => {
     const blocks = conversation.blocks;
     if (typeof blocks?.storeFor !== 'function') return;

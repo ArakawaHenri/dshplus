@@ -9,7 +9,7 @@ export function createClientController(options) {
   let revision = 0;
   let sequence = 0;
   let panelEpoch = 0;
-  let snapshot = { revision, panel: null, sessions: {}, notice: null };
+  let snapshot = { revision, panel: null, sessions: {}, notice: null, resuming: {} };
 
   function publish(patch) {
     if (disposed) return;
@@ -122,7 +122,7 @@ export function createClientController(options) {
 
   const MAX_CACHED_SESSIONS = 32;
 
-  function setSessionEntry(sessionId, entry) {
+  function setSessionEntry(sessionId, entry, extra = {}) {
     const next = { ...snapshot.sessions, [sessionId]: entry };
     const keys = Object.keys(next);
     if (keys.length > MAX_CACHED_SESSIONS) {
@@ -133,7 +133,7 @@ export function createClientController(options) {
         }
       }
     }
-    publish({ sessions: next });
+    publish({ sessions: next, ...extra });
   }
 
   async function loadSession(sessionId, force = false) {
@@ -146,7 +146,18 @@ export function createClientController(options) {
       try {
         const value = await call('inspect', { sessionId });
         if (!disposed && snapshot.sessions[sessionId]?.loadId === loadId) {
-          setSessionEntry(sessionId, { value, loading: false, loadId });
+          const resumingSeq = snapshot.resuming[sessionId];
+          const nextResuming =
+            resumingSeq !== undefined &&
+            value.status !== 'running' &&
+            ((typeof resumingSeq === 'number' && value.headSeq > resumingSeq) || !value.continuation?.available)
+              ? withoutKey(snapshot.resuming, sessionId)
+              : snapshot.resuming;
+          setSessionEntry(
+            sessionId,
+            { value, loading: false, loadId },
+            nextResuming === snapshot.resuming ? {} : { resuming: nextResuming },
+          );
         }
         return value;
       } catch (error) {
@@ -282,6 +293,25 @@ export function createClientController(options) {
     });
   }
 
+  function withoutKey(object, key) {
+    if (!Object.hasOwn(object, key)) return object;
+    const next = { ...object };
+    delete next[key];
+    return next;
+  }
+
+  function setResuming(sessionId, headSeq) {
+    if (!sessionId) return;
+    if (headSeq === false || headSeq === undefined || headSeq === null) {
+      const next = withoutKey(snapshot.resuming, sessionId);
+      if (next !== snapshot.resuming) publish({ resuming: next });
+      return;
+    }
+    const token = Number.isSafeInteger(headSeq) ? headSeq : true;
+    if (snapshot.resuming[sessionId] === token) return;
+    publish({ resuming: { ...snapshot.resuming, [sessionId]: token } });
+  }
+
   function continueSession(sessionId) {
     return oneShot(actionKey(sessionId, 'continue'), async () => {
       publish({ notice: null });
@@ -295,6 +325,7 @@ export function createClientController(options) {
             message: 'Continuation unavailable',
           };
         }
+        setResuming(sessionId, facts.headSeq);
         await call('execute', {
           sessionId,
           action: 'continue',
@@ -304,6 +335,7 @@ export function createClientController(options) {
         // without navigating, moving focus, or closing an inline editor.
         await loadSession(sessionId, true).catch(() => {});
       } catch (error) {
+        setResuming(sessionId, false);
         publish({ notice: errorOf(error) });
       }
     });
@@ -326,6 +358,7 @@ export function createClientController(options) {
       publish({ notice: { ...errorOf(error), code: 'session-edit/refresh-failed', sessionId, historyUpdated: true } });
     },
     close,
+    clearResuming: sessionId => setResuming(sessionId, false),
     isBusy: (sessionId, action, target) => inFlight.has(actionKey(sessionId, action, target)),
     clearNotice() {
       publish({ notice: null });

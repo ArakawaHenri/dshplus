@@ -13,8 +13,11 @@ const editedPrompt = 'DSH Plus smoke edited prompt';
 const continuePrompt = 'DSH Plus smoke truncated prompt';
 const stopPrompt = 'DSH Plus smoke stop prompt';
 const leaveStoppedPrompt = 'DSH Plus smoke leave stopped prompt';
+const toolContinuePrompt = 'DSH Plus smoke tool continue prompt';
 const stoppedReply = 'Smoke model interrupted response';
 const leaveStoppedReply = 'Smoke model interrupted before a new prompt';
+const toolStoppedReply = 'Smoke model interrupted before tool continue';
+const toolContinuedReply = 'Smoke model continued after tool call';
 const savedReply = number => `Smoke model response ${number}`;
 const partialReply = 'Smoke model truncated response';
 
@@ -22,6 +25,7 @@ export async function startFixtureModel() {
   let truncated = false;
   const interrupted = new Set();
   let replies = 0;
+  let delayedStopReply = false;
   const server = createServer(async (request, response) => {
     try {
       const chunks = [];
@@ -35,17 +39,44 @@ export async function startFixtureModel() {
         return;
       }
       const messages = JSON.stringify(body.messages);
+      const stopIdx = messages.lastIndexOf(stopPrompt);
+      const toolIdx = messages.lastIndexOf(toolContinuePrompt);
+      const leaveIdx = messages.lastIndexOf(leaveStoppedPrompt);
+      const latestSpecial = Math.max(stopIdx, toolIdx, leaveIdx);
       const shouldTruncate = !truncated && messages.includes(continuePrompt);
-      const stop = [stopPrompt, leaveStoppedPrompt].find(prompt => !interrupted.has(prompt) && messages.includes(prompt));
+      const stop = [stopPrompt, leaveStoppedPrompt, toolContinuePrompt].find(
+        prompt => !interrupted.has(prompt) && messages.includes(prompt),
+      );
       if (shouldTruncate) truncated = true;
       if (stop) interrupted.add(stop);
-      const text = stop ? (stop === stopPrompt ? stoppedReply : leaveStoppedReply)
-        : shouldTruncate ? partialReply : savedReply(++replies);
+      if (!stop && latestSpecial === stopIdx && stopIdx >= 0 && !delayedStopReply) {
+        delayedStopReply = true;
+        await new Promise(resolve => setTimeout(resolve, 600));
+      }
       const usage = { input_tokens: 1, output_tokens: 1 };
       const message = {
         id: 'msg_dshplus_smoke', type: 'message', role: 'assistant', model: fixtureModel,
         content: [], stop_reason: null, stop_sequence: null, usage,
       };
+      const encode = event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+      if (!stop && latestSpecial === toolIdx && toolIdx >= 0 && !messages.slice(toolIdx).includes('tool_result')) {
+        response.setHeader('content-type', 'text/event-stream');
+        response.end([
+          { type: 'message_start', message },
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'smoke_tool_1', name: 'Read', input: {} } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"file_path":"/tmp/missing"}' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage },
+          { type: 'message_stop' },
+        ].map(encode).join(''));
+        return;
+      }
+      const text = stop
+        ? (stop === stopPrompt ? stoppedReply : stop === toolContinuePrompt ? toolStoppedReply : leaveStoppedReply)
+        : shouldTruncate ? partialReply
+          : latestSpecial === toolIdx && toolIdx >= 0 && !messages.slice(toolIdx).includes(toolContinuedReply)
+            ? toolContinuedReply
+            : savedReply(++replies);
       const delta = { stop_reason: shouldTruncate ? 'max_tokens' : 'end_turn', stop_sequence: null };
       if (!body.stream) {
         response.setHeader('content-type', 'application/json');
@@ -61,7 +92,6 @@ export async function startFixtureModel() {
         { type: 'message_stop' },
       ];
       response.setHeader('content-type', 'text/event-stream');
-      const encode = event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
       if (stop) response.write(events.slice(0, 3).map(encode).join(''));
       else response.end(events.map(encode).join(''));
     } catch {
@@ -119,7 +149,18 @@ async function checkSessionActions(page) {
 
   await send(page, continuePrompt);
   await page.getByText(partialReply, { exact: true }).waitFor();
-  await page.getByTestId('session-edit-resume').click();
+  const resume = page.getByTestId('session-edit-resume');
+  const sendButton = page.getByRole('button', { name: 'Send message', exact: true });
+  await resume.waitFor();
+  await sendButton.waitFor({ state: 'hidden' });
+  await page.locator('[contenteditable="true"]').first().fill('Draft switches back to send');
+  await resume.waitFor({ state: 'hidden' });
+  await sendButton.waitFor({ state: 'visible' });
+  assert.equal(await sendButton.isDisabled(), false);
+  await page.locator('[contenteditable="true"]').first().fill('');
+  await resume.waitFor({ state: 'visible' });
+  await sendButton.waitFor({ state: 'hidden' });
+  await resume.click();
   await page.getByText(savedReply(4), { exact: true }).waitFor();
 
   await send(page, stopPrompt);
@@ -127,7 +168,11 @@ async function checkSessionActions(page) {
   await partial.waitFor();
   await page.getByRole('button', { name: 'Stop generating' }).click();
   await stopped.first().waitFor();
-  await page.getByTestId('session-edit-resume').click();
+  await resume.waitFor({ state: 'visible' });
+  await sendButton.waitFor({ state: 'hidden' });
+  await resume.click();
+  // Stopped hides right when Continue runs, even before the first resumed token arrives.
+  await stopped.first().waitFor({ state: 'hidden' });
   await page.getByText(savedReply(5), { exact: true }).waitFor();
   await partial.waitFor();
   await stopped.first().waitFor({ state: 'hidden' });
@@ -135,6 +180,15 @@ async function checkSessionActions(page) {
   await page.reload();
   await page.getByText(savedReply(5), { exact: true }).waitFor();
   await partial.waitFor();
+  await stopped.first().waitFor({ state: 'hidden' });
+
+  await send(page, toolContinuePrompt);
+  await page.getByText(toolStoppedReply, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Stop generating' }).click();
+  await stopped.first().waitFor();
+  await resume.waitFor({ state: 'visible' });
+  await resume.click();
+  await page.getByText(toolContinuedReply, { exact: true }).waitFor();
   await stopped.first().waitFor({ state: 'hidden' });
 
   await send(page, leaveStoppedPrompt);
